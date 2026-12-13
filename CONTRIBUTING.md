@@ -29,3 +29,7 @@ Thank you for contributing to **MDC Dataset Quality & Bias Auditor** during **Wi
    pytest
    ```
 5. Open a Pull Request referencing the issue number (e.g., `Closes #12`).
+
+## AI Policy (WOCS)
+- **AI-assisted contributions are allowed**, provided you **understand every line you submit**, test your changes locally (`pytest` and `ruff check .`), and avoid blind copy-pasting.
+- Unexplained, broken, or low-effort AI-generated PRs will be closed without merging.
