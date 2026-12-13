@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mdc-audit"
+version = "0.1.0"
+description = "Deterministic quality, demographic balance, and audio health auditor for Mozilla Data Collective speech datasets."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "pandas>=2.0.0",
+    "numpy>=1.24.0",
+    "soundfile>=0.12.1",
+    "librosa>=0.10.1",
+    "plotly>=5.18.0",
+    "streamlit>=1.32.0",
+    "typer>=0.12.0",
+]
+
+[project.scripts]
+mdc-audit = "mdc_audit.cli:app"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

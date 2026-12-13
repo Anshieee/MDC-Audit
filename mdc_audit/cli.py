@@ -1,0 +1,95 @@
+"""Typer CLI for MDC Dataset Quality & Bias Auditor."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from mdc_audit.auditor import (
+    audit_audio_directory,
+    audit_metadata,
+    generate_markdown_report,
+    load_metadata_tsv,
+)
+from mdc_audit.sample_data import create_sample_dataset
+
+app = typer.Typer(
+    name="mdc-audit",
+    help="Deterministic quality, demographic balance, and audio health auditor for Mozilla Data Collective datasets.",
+    add_completion=False,
+)
+
+
+@app.command()
+def run(
+    metadata: Annotated[
+        Path | None,
+        typer.Option("--metadata", "-m", help="Path to Common Voice / MDC metadata TSV or CSV."),
+    ] = None,
+    audio_dir: Annotated[
+        Path | None,
+        typer.Option("--audio-dir", "-a", help="Directory containing audio clips."),
+    ] = None,
+    dataset_name: Annotated[
+        str,
+        typer.Option("--name", "-n", help="Dataset display name."),
+    ] = "Mozilla Data Collective Sample",
+    license_name: Annotated[
+        str,
+        typer.Option("--license", "-l", help="Dataset license label."),
+    ] = "CC-BY-4.0 (verify on MDC)",
+    max_files: Annotated[
+        int,
+        typer.Option("--max-files", help="Maximum number of audio files to scan."),
+    ] = 200,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional path to save the Markdown report."),
+    ] = None,
+) -> None:
+    """Audit metadata and/or an audio directory and print a Markdown report."""
+    if metadata is None and audio_dir is None:
+        typer.echo("Provide --metadata and/or --audio-dir (or run `mdc-audit demo`).", err=True)
+        raise typer.Exit(code=1)
+
+    meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
+    audio_result = audit_audio_directory(audio_dir, max_files=max_files) if audio_dir else None
+
+    report = generate_markdown_report(
+        dataset_name=dataset_name,
+        meta=meta_result,
+        audio=audio_result,
+        license_name=license_name,
+    )
+
+    if output:
+        output.write_text(report, encoding="utf-8")
+        typer.echo(f"Report written to {output}")
+    else:
+        typer.echo(report)
+
+
+@app.command()
+def demo(
+    out_dir: Annotated[
+        Path,
+        typer.Option("--out-dir", help="Where to generate sample data."),
+    ] = Path("sample_mdc_dataset"),
+) -> None:
+    """Generate a synthetic MDC dataset and run a full audit on it."""
+    tsv_path, clips_dir = create_sample_dataset(out_dir)
+    meta_result = audit_metadata(load_metadata_tsv(tsv_path))
+    audio_result = audit_audio_directory(clips_dir)
+    report = generate_markdown_report(
+        dataset_name="Synthetic MDC Demo Dataset",
+        meta=meta_result,
+        audio=audio_result,
+        license_name="CC0-1.0 (Synthetic Demo)",
+    )
+    typer.echo(report)
+
+
+if __name__ == "__main__":
+    app()
