@@ -10,7 +10,7 @@ import typer
 from mdc_audit.auditor import (
     audit_audio_directory,
     audit_metadata,
-    generate_markdown_report,
+    generate_csv_report,\n    generate_json_report,\n    generate_markdown_report,
     load_metadata_tsv,
 )
 from mdc_audit.sample_data import create_sample_dataset
@@ -46,7 +46,7 @@ def run(
     ] = 200,
     output: Annotated[
         Path | None,
-        typer.Option("--output", "-o", help="Optional path to save the Markdown report."),
+        typer.Option("--output", "-o", help="Optional path to save the report."),
     ] = None,
 ) -> None:
     """Audit metadata and/or an audio directory and print a Markdown report."""
@@ -54,7 +54,7 @@ def run(
         typer.echo("Provide --metadata and/or --audio-dir (or run `mdc-audit demo`).", err=True)
         raise typer.Exit(code=1)
 
-    meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
+    report_format = report_format.lower()\n    if report_format not in {"markdown", "json", "csv"}:\n        raise typer.BadParameter("Choose one of: markdown, json, csv.", param_hint="--format")\n\n    meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
     audio_result = audit_audio_directory(audio_dir, max_files=max_files) if audio_dir else None
 
     report = generate_markdown_report(
@@ -65,7 +65,7 @@ def run(
     )
 
     if output:
-        output.write_text(report, encoding="utf-8")
+        output.write_text(report, encoding="utf-8", newline="" if report_format == "csv" else None)
         typer.echo(f"Report written to {output}")
     else:
         typer.echo(report)
