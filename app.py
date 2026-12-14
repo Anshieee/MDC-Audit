@@ -12,7 +12,7 @@ import streamlit as st
 from mdc_audit.auditor import (
     audit_audio_directory,
     audit_metadata,
-    generate_markdown_report,
+    generate_csv_report,\n    generate_json_report,\n    generate_markdown_report,
     load_metadata_tsv,
 )
 from mdc_audit.sample_data import create_sample_dataset
@@ -185,4 +185,4 @@ with tab_report:
         file_name="mdc_audit_report.md",
         mime="text/markdown",
     )
-    st.markdown(md_report)
+    st.markdown(md_report)\n\n    json_report = generate_json_report(\n        dataset_name=dataset_name,\n        meta=meta_result,\n        audio=audio_result,\n        license_name=license_name,\n    )\n    st.download_button(\n        label="⬇️ Download JSON Report",\n        data=json_report,\n        file_name="mdc_audit_report.json",\n        mime="application/json",\n    )\n\n    csv_report = generate_csv_report(\n        dataset_name=dataset_name,\n        meta=meta_result,\n        audio=audio_result,\n        license_name=license_name,\n    )\n    st.download_button(\n        label="⬇️ Download CSV Report",\n        data=csv_report,\n        file_name="mdc_audit_report.csv",\n        mime="text/csv",\n    )
