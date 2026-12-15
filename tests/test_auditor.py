@@ -1,17 +1,20 @@
 """Unit tests for mdc_audit.auditor and sample dataset generation."""
 
-import csv\nimport json\nfrom pathlib import Path
+import csv
+import json
+from pathlib import Path
 
 import pandas as pd
 
 from mdc_audit.auditor import (
     audit_audio_directory,
     audit_metadata,
-    generate_csv_report,\n    generate_json_report,\n    generate_markdown_report,
+    generate_csv_report,
+    generate_json_report,
+    generate_markdown_report,
     load_metadata_tsv,
 )
 from mdc_audit.sample_data import create_sample_dataset
-
 
 def test_create_and_audit_sample_dataset(tmp_path: Path) -> None:
     tsv_path, clips_dir = create_sample_dataset(tmp_path, num_clips=12)
@@ -33,7 +36,6 @@ def test_create_and_audit_sample_dataset(tmp_path: Path) -> None:
     assert "# MDC Dataset Audit Report: Test MDC" in report
     assert "CC0-1.0" in report
 
-
 def test_gender_imbalance_warning() -> None:
     df = pd.DataFrame(
         {
@@ -46,7 +48,6 @@ def test_gender_imbalance_warning() -> None:
     )
     meta = audit_metadata(df)
     assert any("Gender imbalance" in w for w in meta.warnings)
-
 
 
 def test_json_report_contains_metadata_audio_and_warnings(tmp_path: Path) -> None:
@@ -64,7 +65,6 @@ def test_json_report_contains_metadata_audio_and_warnings(tmp_path: Path) -> Non
     assert report["metadata"]["total_clips"] == 2
     assert report["audio"]["files_scanned"] == 4
     assert isinstance(report["warnings"], list)
-
 
 def test_csv_report_is_parseable_and_includes_audio_file_metrics(tmp_path: Path) -> None:
     _, clips_dir = create_sample_dataset(tmp_path, num_clips=3)
