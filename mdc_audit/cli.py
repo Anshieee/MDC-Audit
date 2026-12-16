@@ -55,8 +55,9 @@ def run(
         raise typer.Exit(code=1)
 
     meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
+    metadata_df = load_metadata_tsv(metadata) if metadata else None
     audio_result = (
-        audit_audio_directory(audio_dir, max_files=max_files, metadata=load_metadata_tsv(metadata))
+        audit_audio_directory(audio_dir, max_files=max_files, metadata=metadata_df)
         if audio_dir
         else None
     )
