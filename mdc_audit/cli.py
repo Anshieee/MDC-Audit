@@ -10,6 +10,8 @@ import typer
 from mdc_audit.auditor import (
     audit_audio_directory,
     audit_metadata,
+    generate_csv_report,
+    generate_json_report,
     generate_markdown_report,
     load_metadata_tsv,
 )
@@ -46,23 +48,41 @@ def run(
     ] = 200,
     output: Annotated[
         Path | None,
-        typer.Option("--output", "-o", help="Optional path to save the Markdown report."),
+        typer.Option("--output", "-o", help="Optional path to save the report."),
     ] = None,
+    report_format: Annotated[
+        str,
+        typer.Option("--format", help="Report format: markdown, json, or csv."),
+    ] = "markdown",
 ) -> None:
-    """Audit metadata and/or an audio directory and print a Markdown report."""
+    """Audit metadata and/or an audio directory and print a report."""
     if metadata is None and audio_dir is None:
         typer.echo("Provide --metadata and/or --audio-dir (or run `mdc-audit demo`).", err=True)
         raise typer.Exit(code=1)
 
-    meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
-    metadata_df = load_metadata_tsv(metadata) if metadata else None
-    audio_result = (
-        audit_audio_directory(audio_dir, max_files=max_files, metadata=metadata_df)
-        if audio_dir
-        else None
-    )
+    report_format = report_format.lower()
+    report_generators = {
+        "markdown": generate_markdown_report,
+        "json": generate_json_report,
+        "csv": generate_csv_report,
+    }
+    if report_format not in report_generators:
+        raise typer.BadParameter("Choose one of: markdown, json, csv.", param_hint="--format")
 
-    report = generate_markdown_report(
+    meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
+metadata_df = load_metadata_tsv(metadata) if metadata else None
+
+audio_result = (
+    audit_audio_directory(
+        audio_dir,
+        max_files=max_files,
+        metadata=metadata_df,
+    )
+    if audio_dir
+    else None
+)
+
+report = report_generators[report_format](
         dataset_name=dataset_name,
         meta=meta_result,
         audio=audio_result,
@@ -70,7 +90,7 @@ def run(
     )
 
     if output:
-        output.write_text(report, encoding="utf-8")
+        output.write_text(report, encoding="utf-8", newline="" if report_format == "csv" else None)
         typer.echo(f"Report written to {output}")
     else:
         typer.echo(report)

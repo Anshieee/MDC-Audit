@@ -1,6 +1,6 @@
 # 🎙️ MDC Dataset Quality & Bias Auditor (`mdc-audit`)
 
-A fast, deterministic (`No AI`) **CLI & Streamlit dashboard** for auditing **Mozilla Data Collective (MDC)** open speech and language datasets before you train or publish models.
+A fast, deterministic (**No AI**) **CLI & Streamlit dashboard** for auditing **Mozilla Data Collective (MDC)** open speech and language datasets before you train or publish models.
 
 Built for **Winter of Code Social (WOCS)** — designed to be modular, beginner-friendly, and easy for contributors to extend.
 
@@ -9,6 +9,7 @@ Built for **Winter of Code Social (WOCS)** — designed to be modular, beginner-
 ---
 
 ## ✨ Features
+
 - **Demographic Balance Audit:** Checks gender, age, accent distributions, unique speaker counts, and missing metadata ratios.
 - **Audio Health Check:** Scans `.wav`, `.flac`, `.ogg`, and `.mp3` clips for duration, sample-rate consistency, amplitude clipping, and dead-air/silence ratio.
 - **Instant Demo Mode:** Includes a built-in synthetic MDC dataset generator so you can test the dashboard and CLI without downloading gigabytes first.
@@ -16,25 +17,58 @@ Built for **Winter of Code Social (WOCS)** — designed to be modular, beginner-
 
 ---
 
+## 📸 Dashboard Screenshots
+
+Explore the three main sections of the MDC-Audit Streamlit dashboard.
+
+### 1. Demographic Balance
+
+Visualizes the dataset's gender, age, and accent distributions, alongside a metadata preview.
+
+<img width="1600" height="765" alt="demographic balance tab" src="https://github.com/user-attachments/assets/9ccf56a3-1b23-445b-b4b3-0da046682480" />
+
+
+### 2. Audio Health
+
+Displays audio clip duration and silence-ratio distributions, followed by per-clip audio metrics.
+
+<img width="1600" height="765" alt="audiohealth" src="https://github.com/user-attachments/assets/823a24b4-a405-4e2c-a0cb-4d39e5e91615" />
+
+
+### 3. Markdown Report
+
+Shows the generated dataset audit report, including dataset details and demographic statistics. The report can also be downloaded as Markdown.
+
+<img width="1600" height="767" alt="markdown report" src="https://github.com/user-attachments/assets/dfe59925-a354-45df-b771-8c43cc7abcd3" />
+
+---
+
 ## 🚀 3-Step Quickstart
 
 ### 1. Clone & Install
+
 ```bash
-git clone https://github.com/<your-username>/mdc-audit.git
+git clone https://github.com/&lt;your-username&gt;/mdc-audit.git
 cd mdc-audit
 python -m venv .venv
-# Windows: .venv\Scripts\activate | macOS/Linux: source .venv/bin/activate
+
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+
 pip install -r requirements.txt
 pip install -e .
 ```
 
 ### 2. Launch the Web Dashboard
+
 ```bash
 streamlit run app.py
 ```
+
 Click **"Load Built-in Sample Dataset"** in the sidebar to see the full audit immediately.
 
 ### 3. Or Use the CLI
+
 ```bash
 # Run on built-in synthetic demo data
 mdc-audit demo
@@ -46,12 +80,15 @@ mdc-audit run --metadata path/to/validated.tsv --audio-dir path/to/clips --outpu
 ---
 
 ## 📜 Dataset Licensing Note
-Mozilla Data Collective hosts datasets under **various licenses** (e.g., CC0, CC-BY, custom community licenses). Always verify the specific dataset's license on [mozilladatacollective.com](https://mozilladatacollective.com) before redistributing data or publishing derivatives.
+
+Mozilla Data Collective hosts datasets under **various licenses** (e.g., CC0, CC-BY, custom community licenses). Always verify the specific dataset's license on [Mozilla Data Collective](https://mozilladatacollective.com) before redistributing data or publishing derivatives.
 
 ---
 
 ## 🤝 Contributing (WOCS)
+
 We welcome first-time and experienced contributors! Read [CONTRIBUTING.md](CONTRIBUTING.md) and check our open issues labeled `good first issue`.
 
 ## 📄 License
+
 This project's source code is licensed under the **MIT License** — see [LICENSE](LICENSE).

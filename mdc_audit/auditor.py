@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import csv
+import io
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -341,3 +344,78 @@ def _format_dict_bullets(mapping: dict[Any, int]) -> list[str]:
     if not mapping:
         return ["- _Not available_"]
     return [f"- **{k}:** {v}" for k, v in mapping.items()]
+
+
+
+def _report_data(
+    dataset_name: str,
+    meta: MetadataAuditResult | None,
+    audio: AudioAuditResult | None,
+    license_name: str,
+) -> dict[str, Any]:
+    """Build the shared, JSON-serializable representation of an audit."""
+    warnings = []
+    if meta is not None:
+        warnings.extend(meta.warnings)
+    if audio is not None:
+        warnings.extend(audio.warnings)
+    return {
+        "dataset_name": dataset_name,
+        "license": license_name,
+        "metadata": asdict(meta) if meta is not None else None,
+        "audio": asdict(audio) if audio is not None else None,
+        "warnings": warnings,
+    }
+
+
+def generate_json_report(
+    dataset_name: str,
+    meta: MetadataAuditResult | None = None,
+    audio: AudioAuditResult | None = None,
+    license_name: str = "Verify on Mozilla Data Collective",
+) -> str:
+    """Render an audit as structured JSON."""
+    return json.dumps(
+        _report_data(dataset_name, meta, audio, license_name),
+        indent=2,
+        ensure_ascii=False,
+    )
+
+
+def generate_csv_report(
+    dataset_name: str,
+    meta: MetadataAuditResult | None = None,
+    audio: AudioAuditResult | None = None,
+    license_name: str = "Verify on Mozilla Data Collective",
+) -> str:
+    """Render an audit as a normalized two-column metric/value CSV."""
+    report = _report_data(dataset_name, meta, audio, license_name)
+    rows: list[tuple[str, str, str]] = [
+        ("dataset", "name", dataset_name),
+        ("dataset", "license", license_name),
+    ]
+
+    def add_values(section: str, values: dict[str, Any]) -> None:
+        for key, value in values.items():
+            if isinstance(value, (dict, list)):
+                rendered = json.dumps(value, ensure_ascii=False)
+            else:
+                rendered = "" if value is None else str(value)
+            rows.append((section, key, rendered))
+
+    if meta is not None:
+        add_values("metadata", asdict(meta))
+    if audio is not None:
+        audio_values = asdict(audio)
+        file_metrics = audio_values.pop("file_metrics")
+        add_values("audio", audio_values)
+        for index, metrics in enumerate(file_metrics, start=1):
+            add_values(f"audio_file_{index}", metrics)
+    for index, warning in enumerate(report["warnings"], start=1):
+        rows.append(("warning", str(index), warning))
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(("section", "metric", "value"))
+    writer.writerows(rows)
+    return output.getvalue()
