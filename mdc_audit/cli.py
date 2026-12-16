@@ -69,20 +69,20 @@ def run(
     if report_format not in report_generators:
         raise typer.BadParameter("Choose one of: markdown, json, csv.", param_hint="--format")
 
-    meta_result = audit_metadata(load_metadata_tsv(metadata)) if metadata else None
-metadata_df = load_metadata_tsv(metadata) if metadata else None
+    metadata_df = load_metadata_tsv(metadata) if metadata else None
+    meta_result = audit_metadata(metadata_df) if metadata_df is not None else None
 
-audio_result = (
-    audit_audio_directory(
-        audio_dir,
-        max_files=max_files,
-        metadata=metadata_df,
+    audio_result = (
+        audit_audio_directory(
+            audio_dir,
+            max_files=max_files,
+            metadata=metadata_df,
+        )
+        if audio_dir
+        else None
     )
-    if audio_dir
-    else None
-)
 
-report = report_generators[report_format](
+    report = report_generators[report_format](
         dataset_name=dataset_name,
         meta=meta_result,
         audio=audio_result,
