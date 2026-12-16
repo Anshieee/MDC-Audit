@@ -73,10 +73,14 @@ def test_speaking_rate_flags_slow_and_fast_clips(tmp_path: Path) -> None:
 
     from mdc_audit.auditor import audit_audio_file
 
-    slow = audit_audio_file(slow_file, sentence="one two", slow_speaking_rate_wps=1.0)
-    fast = audit_audio_file(fast_file, sentence="one two three four five six seven eight nine", fast_speaking_rate_wps=4.0)
-    assert slow.speaking_rate_wps == 1.0
-    assert slow.speaking_rate_flag is None
+    slow = audit_audio_file(slow_file, sentence="one", slow_speaking_rate_wps=1.0)
+    fast = audit_audio_file(
+        fast_file,
+        sentence="one two three four five six seven eight nine",
+        fast_speaking_rate_wps=4.0,
+    )
+    assert slow.speaking_rate_wps == 0.5
+    assert slow.speaking_rate_flag == "slow"
     assert fast.speaking_rate_flag == "fast"
 
 
