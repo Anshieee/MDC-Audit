@@ -39,6 +39,9 @@ class AudioFileMetrics:
     peak_amplitude: float
     is_clipped: bool
     silence_ratio: float
+    sentence_word_count: int | None = None
+    speaking_rate_wps: float | None = None
+    speaking_rate_flag: str | None = None
 
 
 @dataclass
@@ -136,6 +139,9 @@ def audit_audio_file(
     file_path: str | Path,
     clip_threshold: float = 0.99,
     silence_threshold: float = 0.01,
+    sentence: str | None = None,
+    slow_speaking_rate_wps: float = 1.0,
+    fast_speaking_rate_wps: float = 4.0,
 ) -> AudioFileMetrics:
     """Compute deterministic audio quality metrics for a single audio file."""
     path = Path(file_path)
@@ -153,6 +159,19 @@ def audit_audio_file(
         round(float(np.mean(np.abs(mono) < silence_threshold)), 3) if len(mono) > 0 else 1.0
     )
 
+    sentence_word_count = len(sentence.split()) if sentence and sentence.strip() else None
+    speaking_rate_wps = (
+        round(sentence_word_count / duration_sec, 3)
+        if sentence_word_count is not None and duration_sec > 0
+        else None
+    )
+    speaking_rate_flag = None
+    if speaking_rate_wps is not None:
+        if speaking_rate_wps < slow_speaking_rate_wps:
+            speaking_rate_flag = "slow"
+        elif speaking_rate_wps > fast_speaking_rate_wps:
+            speaking_rate_flag = "fast"
+
     return AudioFileMetrics(
         filename=path.name,
         duration_sec=duration_sec,
@@ -162,6 +181,9 @@ def audit_audio_file(
         peak_amplitude=peak_amplitude,
         is_clipped=is_clipped,
         silence_ratio=silence_ratio,
+        sentence_word_count=sentence_word_count,
+        speaking_rate_wps=speaking_rate_wps,
+        speaking_rate_flag=speaking_rate_flag,
     )
 
 
@@ -169,6 +191,9 @@ def audit_audio_directory(
     audio_dir: str | Path,
     max_files: int = 200,
     silence_warn_ratio: float = 0.50,
+    metadata: pd.DataFrame | None = None,
+    slow_speaking_rate_wps: float = 1.0,
+    fast_speaking_rate_wps: float = 4.0,
 ) -> AudioAuditResult:
     """Scan audio files in a directory and aggregate quality metrics."""
     directory = Path(audio_dir)
@@ -176,13 +201,27 @@ def audit_audio_directory(
         p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
     )[:max_files]
 
+    sentence_by_path: dict[str, str] = {}
+    if metadata is not None and {"path", "sentence"}.issubset(metadata.columns):
+        for _, row in metadata[["path", "sentence"]].dropna(subset=["path", "sentence"]).iterrows():
+            metadata_path = str(row["path"]).replace("\\", "/").strip()
+            sentence_by_path[metadata_path] = str(row["sentence"])
+            sentence_by_path[Path(metadata_path).name] = str(row["sentence"])
+
     metrics: list[AudioFileMetrics] = []
     sample_rates: dict[int, int] = {}
     warnings: list[str] = []
 
     for file_path in audio_files:
         try:
-            item = audit_audio_file(file_path)
+            relative_path = file_path.relative_to(directory).as_posix()
+            sentence = sentence_by_path.get(relative_path, sentence_by_path.get(file_path.name))
+            item = audit_audio_file(
+                file_path,
+                sentence=sentence,
+                slow_speaking_rate_wps=slow_speaking_rate_wps,
+                fast_speaking_rate_wps=fast_speaking_rate_wps,
+            )
         except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive for corrupt files
             warnings.append(f"Failed to read {file_path.name}: {exc}")
             continue
@@ -205,6 +244,20 @@ def audit_audio_directory(
         warnings.append(
             f"{high_silence_files} clip(s) contain >= {silence_warn_ratio:.0%} silence/dead air."
         )
+
+    slow_files = sum(1 for item in metrics if item.speaking_rate_flag == "slow")
+    fast_files = sum(1 for item in metrics if item.speaking_rate_flag == "fast")
+    measured_rates = [item for item in metrics if item.speaking_rate_wps is not None]
+    if slow_files:
+        warnings.append(
+            f"{slow_files} clip(s) have a slow speaking rate (< {slow_speaking_rate_wps:.1f} words/sec)."
+        )
+    if fast_files:
+        warnings.append(
+            f"{fast_files} clip(s) have a fast speaking rate (> {fast_speaking_rate_wps:.1f} words/sec)."
+        )
+    if metadata is not None and not measured_rates:
+        warnings.append("Speaking rate unavailable: no audio files matched metadata sentences.")
 
     return AudioAuditResult(
         files_scanned=files_scanned,
@@ -261,6 +314,9 @@ def generate_markdown_report(
                 f"- **Sample Rates (Hz):** {audio.sample_rates}",
                 f"- **Clipped Files:** {audio.clipped_files}",
                 f"- **High-Silence Files:** {audio.high_silence_files}",
+                f"- **Speaking-Rate Measured Clips:** {sum(m.speaking_rate_wps is not None for m in audio.file_metrics)}",
+                f"- **Slow Speaking-Rate Clips:** {sum(m.speaking_rate_flag == 'slow' for m in audio.file_metrics)}",
+                f"- **Fast Speaking-Rate Clips:** {sum(m.speaking_rate_flag == 'fast' for m in audio.file_metrics)}",
                 "",
             ]
         )
