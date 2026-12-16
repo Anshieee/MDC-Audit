@@ -4,10 +4,13 @@ import csv
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import soundfile as sf
 
 from mdc_audit.auditor import (
     audit_audio_directory,
+    audit_audio_file,
     audit_metadata,
     generate_csv_report,
     generate_json_report,
@@ -15,6 +18,7 @@ from mdc_audit.auditor import (
     load_metadata_tsv,
 )
 from mdc_audit.sample_data import create_sample_dataset
+
 
 def test_create_and_audit_sample_dataset(tmp_path: Path) -> None:
     tsv_path, clips_dir = create_sample_dataset(tmp_path, num_clips=12)
@@ -62,17 +66,12 @@ def test_speaking_rate_is_joined_from_metadata(tmp_path: Path) -> None:
 
 
 def test_speaking_rate_flags_slow_and_fast_clips(tmp_path: Path) -> None:
-    import numpy as np
-    import soundfile as sf
-
     slow_file = tmp_path / "slow.wav"
     fast_file = tmp_path / "fast.wav"
     sample_rate = 1000
     waveform = np.zeros(sample_rate * 2, dtype=np.float32)
     sf.write(slow_file, waveform, sample_rate)
     sf.write(fast_file, waveform, sample_rate)
-
-    from mdc_audit.auditor import audit_audio_file
 
     slow = audit_audio_file(slow_file, sentence="one", slow_speaking_rate_wps=1.0)
     fast = audit_audio_file(
