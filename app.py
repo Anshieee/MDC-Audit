@@ -214,3 +214,85 @@ with tab_report:
         file_name="mdc_audit_report.csv",
         mime="text/csv",
     )
+
+# --- Side-by-Side Metadata Comparison (Issue #17) ---
+def _load_metadata_file(uploaded_file):
+    import pandas as pd
+    if uploaded_file is None:
+        return None
+    sep = "\t" if uploaded_file.name.lower().endswith(".tsv") else ","
+    return pd.read_csv(uploaded_file, sep=sep)
+
+
+def _compute_dataset_metrics(df):
+    total_clips = len(df)
+    speaker_col = next((c for c in ["client_id", "speaker_id", "speaker"] if c in df.columns), None)
+    gender_col = next((c for c in ["gender", "sex"] if c in df.columns), None)
+
+    unique_speakers = int(df[speaker_col].nunique(dropna=True)) if speaker_col else 0
+    missing_pct = float(df.isna().mean().mean() * 100) if total_clips > 0 else 0.0
+
+    gender_counts = {}
+    if gender_col:
+        vc = df[gender_col].fillna("missing").astype(str).str.strip().str.lower().value_counts()
+        gender_counts = {str(k): int(v) for k, v in vc.items()}
+
+    return {
+        "total_clips": total_clips,
+        "unique_speakers": unique_speakers,
+        "missing_pct": round(missing_pct, 2),
+        "gender_counts": gender_counts,
+    }
+
+
+def render_comparison_section():
+    import plotly.graph_objects as go
+    import streamlit as st
+
+    st.divider()
+    st.subheader("Compare Two Datasets (TSV / CSV)")
+    col_u1, col_u2 = st.columns(2)
+    with col_u1:
+        file_a = st.file_uploader("Dataset A (TSV or CSV)", type=["tsv", "csv"], key="cmp_file_a")
+    with col_u2:
+        file_b = st.file_uploader("Dataset B (TSV or CSV)", type=["tsv", "csv"], key="cmp_file_b")
+
+    if not file_a or not file_b:
+        st.info("Upload two metadata TSV/CSV files above to compare them side by side.")
+        return
+
+    df_a = _load_metadata_file(file_a)
+    df_b = _load_metadata_file(file_b)
+    metrics_a = _compute_dataset_metrics(df_a)
+    metrics_b = _compute_dataset_metrics(df_b)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown(f"**{file_a.name}**")
+        st.metric("Total Clips", f"{metrics_a['total_clips']:,}")
+        st.metric("Unique Speakers", f"{metrics_a['unique_speakers']:,}")
+        st.metric("Missing Metadata", f"{metrics_a['missing_pct']:.2f}%")
+    with c2:
+        st.markdown(f"**{file_b.name}**")
+        st.metric("Total Clips", f"{metrics_b['total_clips']:,}", delta=metrics_b["total_clips"] - metrics_a["total_clips"])
+        st.metric("Unique Speakers", f"{metrics_b['unique_speakers']:,}", delta=metrics_b["unique_speakers"] - metrics_a["unique_speakers"])
+        st.metric("Missing Metadata", f"{metrics_b['missing_pct']:.2f}%", delta=round(metrics_b["missing_pct"] - metrics_a["missing_pct"], 2), delta_color="inverse")
+
+    fig = go.Figure(data=[
+        go.Bar(name=file_a.name, x=["Total Clips", "Unique Speakers"], y=[metrics_a["total_clips"], metrics_a["unique_speakers"]]),
+        go.Bar(name=file_b.name, x=["Total Clips", "Unique Speakers"], y=[metrics_b["total_clips"], metrics_b["unique_speakers"]]),
+    ])
+    fig.update_layout(barmode="group", title="Dataset Size Comparison")
+    st.plotly_chart(fig, use_container_width=True)
+
+    all_genders = sorted(set(metrics_a["gender_counts"].keys()) | set(metrics_b["gender_counts"].keys()))
+    if all_genders:
+        g_fig = go.Figure(data=[
+            go.Bar(name=file_a.name, x=all_genders, y=[metrics_a["gender_counts"].get(g, 0) for g in all_genders]),
+            go.Bar(name=file_b.name, x=all_genders, y=[metrics_b["gender_counts"].get(g, 0) for g in all_genders]),
+        ])
+        g_fig.update_layout(barmode="group", title="Gender Ratio / Distribution Comparison")
+        st.plotly_chart(g_fig, use_container_width=True)
+
+
+render_comparison_section()
