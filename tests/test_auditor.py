@@ -121,3 +121,65 @@ def test_csv_report_is_parseable_and_includes_audio_file_metrics(tmp_path: Path)
     }
     assert any(row["section"] == "audio" and row["metric"] == "files_scanned" for row in rows)
     assert any(row["section"].startswith("audio_file_") for row in rows)
+
+
+def test_snr_estimation_distinguishes_clean_and_noisy_audio(tmp_path: Path) -> None:
+    sample_rate = 8000
+    rng = np.random.default_rng(42)
+    noise = rng.normal(0.0, 0.01, sample_rate * 2).astype(np.float32)
+    clean_signal = np.zeros(sample_rate * 2, dtype=np.float32)
+    clean_signal[sample_rate // 2 : sample_rate] = 0.5
+    clean_signal[sample_rate + sample_rate // 2 :] = 0.5
+    noisy_signal = clean_signal + noise
+
+    clean_path = tmp_path / "clean.wav"
+    noisy_path = tmp_path / "noisy.wav"
+    sf.write(clean_path, clean_signal, sample_rate)
+    sf.write(noisy_path, noisy_signal, sample_rate)
+
+    clean = audit_audio_file(clean_path, snr_threshold_db=20.0)
+    noisy = audit_audio_file(noisy_path, snr_threshold_db=20.0)
+
+    assert clean.snr_db is not None
+    assert noisy.snr_db is not None
+    assert clean.snr_db > noisy.snr_db
+    assert noisy.snr_flag == "noisy"
+
+
+def test_snr_threshold_is_configurable_and_boundary_is_not_flagged(tmp_path: Path) -> None:
+    sample_rate = 8000
+    rng = np.random.default_rng(7)
+    noise = rng.normal(0.0, 0.02, sample_rate).astype(np.float32)
+    signal = np.full(sample_rate, 0.2, dtype=np.float32)
+    path = tmp_path / "threshold.wav"
+    sf.write(path, signal + noise, sample_rate)
+
+    measured = audit_audio_file(path)
+    assert measured.snr_db is not None
+    flagged = audit_audio_file(path, snr_threshold_db=measured.snr_db + 0.1)
+    accepted = audit_audio_file(path, snr_threshold_db=measured.snr_db)
+
+    assert flagged.snr_flag == "noisy"
+    assert accepted.snr_flag is None
+
+
+def test_silent_audio_has_unavailable_snr(tmp_path: Path) -> None:
+    path = tmp_path / "silent.wav"
+    sf.write(path, np.zeros(8000, dtype=np.float32), 8000)
+
+    metrics = audit_audio_file(path)
+
+    assert metrics.snr_db is None
+    assert metrics.snr_flag is None
+
+
+def test_audio_directory_reports_low_snr_clips(tmp_path: Path) -> None:
+    sample_rate = 8000
+    rng = np.random.default_rng(11)
+    waveform = rng.normal(0.0, 0.1, sample_rate).astype(np.float32)
+    sf.write(tmp_path / "noisy.wav", waveform, sample_rate)
+
+    result = audit_audio_directory(tmp_path, snr_threshold_db=30.0)
+
+    assert result.noisy_files == 1
+    assert any("estimated SNR below 30.0 dB" in warning for warning in result.warnings)
