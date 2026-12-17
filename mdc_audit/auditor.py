@@ -150,7 +150,7 @@ def _estimate_snr_db(audio: np.ndarray, sample_rate: int) -> float | None:
     if audio.size == 0 or sample_rate <= 0:
         return None
 
-    frame_length = max(1, int(round(sample_rate * 0.02)))
+    frame_length = max(1, round(sample_rate * 0.02))
     frame_powers = np.asarray(
         [
             float(np.mean(frame.astype(np.float64) ** 2))
