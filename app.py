@@ -39,6 +39,7 @@ with st.sidebar:
     dataset_name = st.text_input("Dataset Name", value="Mozilla Data Collective Sample")
     license_name = st.text_input("Dataset License", value="CC0-1.0 / Verify on MDC")
     max_audio_files = st.slider("Max audio clips to scan", 10, 500, 100, step=10)
+    snr_threshold_db = st.slider("Noisy-clip SNR threshold (dB)", 0.0, 40.0, 20.0, step=1.0)
 
 meta_df: pd.DataFrame | None = None
 audio_dir_path: Path | None = None
@@ -78,7 +79,12 @@ if meta_df is None and audio_dir_path is None:
 
 meta_result = audit_metadata(meta_df) if meta_df is not None else None
 audio_result = (
-    audit_audio_directory(audio_dir_path, max_files=max_audio_files, metadata=meta_df)
+    audit_audio_directory(
+        audio_dir_path,
+        max_files=max_audio_files,
+        metadata=meta_df,
+        snr_threshold_db=snr_threshold_db,
+    )
     if audio_dir_path is not None
     else None
 )
@@ -171,6 +177,7 @@ with tab_audio:
             )
             st.plotly_chart(fig_sil, use_container_width=True)
 
+        st.metric("Noisy Clips (SNR below threshold)", audio_result.noisy_files)
         st.subheader("Per-Clip Audio Metrics")
         st.dataframe(audio_df, use_container_width=True)
 
