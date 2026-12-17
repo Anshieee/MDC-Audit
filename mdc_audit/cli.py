@@ -50,6 +50,10 @@ def run(
         Path | None,
         typer.Option("--output", "-o", help="Optional path to save the report."),
     ] = None,
+    snr_threshold_db: Annotated[
+        float,
+        typer.Option("--snr-threshold-db", help="Flag clips with estimated SNR below this dB value."),
+    ] = 20.0,
     report_format: Annotated[
         str,
         typer.Option("--format", help="Report format: markdown, json, or csv."),
@@ -77,6 +81,7 @@ def run(
             audio_dir,
             max_files=max_files,
             metadata=metadata_df,
+            snr_threshold_db=snr_threshold_db,
         )
         if audio_dir
         else None
