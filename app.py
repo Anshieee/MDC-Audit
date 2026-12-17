@@ -78,7 +78,7 @@ if meta_df is None and audio_dir_path is None:
 
 meta_result = audit_metadata(meta_df) if meta_df is not None else None
 audio_result = (
-    audit_audio_directory(audio_dir_path, max_files=max_audio_files)
+    audit_audio_directory(audio_dir_path, max_files=max_audio_files, metadata=meta_df)
     if audio_dir_path is not None
     else None
 )
