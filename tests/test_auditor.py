@@ -134,7 +134,7 @@ def test_snr_estimation_distinguishes_clean_and_noisy_audio(tmp_path: Path) -> N
 
     clean_path = tmp_path / "clean.wav"
     noisy_path = tmp_path / "noisy.wav"
-    sf.write(clean_path, clean_signal, sample_rate)
+    sf.write(clean_path, clean_signal + noise * 0.1, sample_rate)
     sf.write(noisy_path, noisy_signal, sample_rate)
 
     clean = audit_audio_file(clean_path, snr_threshold_db=20.0)
