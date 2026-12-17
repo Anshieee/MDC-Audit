@@ -11,7 +11,7 @@ Built for **Winter of Code Social (WOCS)** — designed to be modular, beginner-
 ## ✨ Features
 
 - **Demographic Balance Audit:** Checks gender, age, accent distributions, unique speaker counts, and missing metadata ratios.
-- **Audio Health Check:** Scans `.wav`, `.flac`, `.ogg`, and `.mp3` clips for duration, sample-rate consistency, amplitude clipping, and dead-air/silence ratio.
+- **Audio Health Check:** Scans `.wav`, `.flac`, `.ogg`, and `.mp3` clips for duration, sample-rate consistency, amplitude clipping, dead-air/silence ratio, and estimated per-clip SNR (with a configurable noisy-clip threshold).
 - **Instant Demo Mode:** Includes a built-in synthetic MDC dataset generator so you can test the dashboard and CLI without downloading gigabytes first.
 - **Markdown Report Export:** Generates a clean dataset audit card ready for GitHub READMEs or model cards.
 
