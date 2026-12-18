@@ -42,6 +42,8 @@ class AudioFileMetrics:
     peak_amplitude: float
     is_clipped: bool
     silence_ratio: float
+    snr_db: float | None = None
+    snr_flag: str | None = None
     sentence_word_count: int | None = None
     speaking_rate_wps: float | None = None
     speaking_rate_flag: str | None = None
@@ -59,6 +61,7 @@ class AudioAuditResult:
     high_silence_files: int
     file_metrics: list[AudioFileMetrics] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    noisy_files: int = 0
 
 
 def load_metadata_tsv(path: str | Path) -> pd.DataFrame:
@@ -138,6 +141,40 @@ def audit_metadata(df: pd.DataFrame) -> MetadataAuditResult:
     )
 
 
+def _estimate_snr_db(audio: np.ndarray, sample_rate: int) -> float | None:
+    """Estimate SNR from short-time frame power using the quietest frames as noise.
+
+    This deterministic energy-based estimate is intended as a dataset triage
+    metric, not a replacement for a speech-aware noise estimator.
+    """
+    if audio.size == 0 or sample_rate <= 0:
+        return None
+
+    frame_length = max(1, round(sample_rate * 0.02))
+    frame_powers = np.asarray(
+        [
+            float(np.mean(frame.astype(np.float64) ** 2))
+            for frame in (audio[start : start + frame_length]
+                          for start in range(0, len(audio), frame_length))
+            if frame.size
+        ],
+        dtype=np.float64,
+    )
+    if frame_powers.size == 0:
+        return None
+
+    total_power = float(np.mean(frame_powers))
+    noise_power = float(np.percentile(frame_powers, 10))
+    if total_power <= 1e-12 or noise_power <= 1e-12:
+        return None
+
+    signal_power = max(total_power - noise_power, 0.0)
+    if signal_power <= 1e-12:
+        return 0.0
+
+    return round(float(10.0 * np.log10(signal_power / noise_power)), 2)
+
+
 def audit_audio_file(
     file_path: str | Path,
     clip_threshold: float = 0.99,
@@ -145,6 +182,7 @@ def audit_audio_file(
     sentence: str | None = None,
     slow_speaking_rate_wps: float = 1.0,
     fast_speaking_rate_wps: float = 4.0,
+    snr_threshold_db: float = 20.0,
 ) -> AudioFileMetrics:
     """Compute deterministic audio quality metrics for a single audio file."""
     path = Path(file_path)
@@ -158,6 +196,8 @@ def audit_audio_file(
     rms_db = round(float(20.0 * np.log10(max(rms, 1e-9))), 2)
 
     is_clipped = peak_amplitude >= clip_threshold
+    snr_db = _estimate_snr_db(mono, int(sample_rate))
+    snr_flag = "noisy" if snr_db is not None and snr_db < snr_threshold_db else None
     silence_ratio = (
         round(float(np.mean(np.abs(mono) < silence_threshold)), 3) if len(mono) > 0 else 1.0
     )
@@ -184,6 +224,8 @@ def audit_audio_file(
         peak_amplitude=peak_amplitude,
         is_clipped=is_clipped,
         silence_ratio=silence_ratio,
+        snr_db=snr_db,
+        snr_flag=snr_flag,
         sentence_word_count=sentence_word_count,
         speaking_rate_wps=speaking_rate_wps,
         speaking_rate_flag=speaking_rate_flag,
@@ -197,6 +239,7 @@ def audit_audio_directory(
     metadata: pd.DataFrame | None = None,
     slow_speaking_rate_wps: float = 1.0,
     fast_speaking_rate_wps: float = 4.0,
+    snr_threshold_db: float = 20.0,
 ) -> AudioAuditResult:
     """Scan audio files in a directory and aggregate quality metrics."""
     directory = Path(audio_dir)
@@ -224,6 +267,7 @@ def audit_audio_directory(
                 sentence=sentence,
                 slow_speaking_rate_wps=slow_speaking_rate_wps,
                 fast_speaking_rate_wps=fast_speaking_rate_wps,
+                snr_threshold_db=snr_threshold_db,
             )
         except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive for corrupt files
             warnings.append(f"Failed to read {file_path.name}: {exc}")
@@ -236,6 +280,7 @@ def audit_audio_directory(
     avg_duration = round(total_duration / files_scanned, 2) if files_scanned > 0 else 0.0
     clipped_files = sum(1 for m in metrics if m.is_clipped)
     high_silence_files = sum(1 for m in metrics if m.silence_ratio >= silence_warn_ratio)
+    noisy_files = sum(1 for m in metrics if m.snr_flag == "noisy")
 
     if len(sample_rates) > 1:
         warnings.append(
@@ -246,6 +291,10 @@ def audit_audio_directory(
     if high_silence_files > 0:
         warnings.append(
             f"{high_silence_files} clip(s) contain >= {silence_warn_ratio:.0%} silence/dead air."
+        )
+    if noisy_files > 0:
+        warnings.append(
+            f"{noisy_files} clip(s) have estimated SNR below {snr_threshold_db:.1f} dB."
         )
 
     slow_files = sum(1 for item in metrics if item.speaking_rate_flag == "slow")
@@ -271,6 +320,7 @@ def audit_audio_directory(
         high_silence_files=high_silence_files,
         file_metrics=metrics,
         warnings=warnings,
+        noisy_files=noisy_files,
     )
 
 
@@ -317,6 +367,8 @@ def generate_markdown_report(
                 f"- **Sample Rates (Hz):** {audio.sample_rates}",
                 f"- **Clipped Files:** {audio.clipped_files}",
                 f"- **High-Silence Files:** {audio.high_silence_files}",
+                f"- **Noisy Files (low SNR):** {audio.noisy_files}",
+                f"- **SNR Measured Clips:** {sum(m.snr_db is not None for m in audio.file_metrics)}",
                 f"- **Speaking-Rate Measured Clips:** {sum(m.speaking_rate_wps is not None for m in audio.file_metrics)}",
                 f"- **Slow Speaking-Rate Clips:** {sum(m.speaking_rate_flag == 'slow' for m in audio.file_metrics)}",
                 f"- **Fast Speaking-Rate Clips:** {sum(m.speaking_rate_flag == 'fast' for m in audio.file_metrics)}",
