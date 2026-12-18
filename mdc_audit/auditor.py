@@ -471,3 +471,121 @@ def generate_csv_report(
     writer.writerow(("section", "metric", "value"))
     writer.writerows(rows)
     return output.getvalue()
+
+
+@dataclass
+class LanguageAuditResult:
+    """Audit results for one language dataset in a batch."""
+
+    language: str
+    metadata: MetadataAuditResult
+    audio: AudioAuditResult
+
+
+@dataclass
+class BatchAuditResult:
+    """Combined audit results across language datasets."""
+
+    languages: list[LanguageAuditResult] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def run_batch_audit(
+    parent_dir: str | Path,
+    max_files: int = 200,
+    snr_threshold_db: float = 20.0,
+) -> BatchAuditResult:
+    """Audit every language dataset directly inside a parent directory."""
+    parent = Path(parent_dir)
+    if not parent.is_dir():
+        raise ValueError(f"Batch parent directory does not exist: {parent}")
+
+    result = BatchAuditResult()
+    for language_dir in sorted(path for path in parent.iterdir() if path.is_dir()):
+        metadata_path = language_dir / "validated.tsv"
+        clips_dir = language_dir / "clips"
+        if not metadata_path.is_file() or not clips_dir.is_dir():
+            result.warnings.append(
+                f"Skipped '{language_dir.name}': expected validated.tsv and clips/."
+            )
+            continue
+        try:
+            metadata_df = load_metadata_tsv(metadata_path)
+            language_result = LanguageAuditResult(
+                language=language_dir.name,
+                metadata=audit_metadata(metadata_df),
+                audio=audit_audio_directory(
+                    clips_dir,
+                    max_files=max_files,
+                    metadata=metadata_df,
+                    snr_threshold_db=snr_threshold_db,
+                ),
+            )
+        except (OSError, ValueError) as exc:
+            result.warnings.append(f"Skipped '{language_dir.name}': {exc}")
+            continue
+        result.languages.append(language_result)
+
+    if not result.languages and not result.warnings:
+        result.warnings.append("No language datasets found in the parent directory.")
+    return result
+
+
+_BATCH_COLUMNS = (
+    "language",
+    "total_clips",
+    "unique_speakers",
+    "files_scanned",
+    "total_duration_sec",
+    "avg_duration_sec",
+    "clipped_files",
+    "high_silence_files",
+    "noisy_files",
+    "warnings",
+)
+
+
+def _batch_row(item: LanguageAuditResult) -> dict[str, Any]:
+    return {
+        "language": item.language,
+        "total_clips": item.metadata.total_clips,
+        "unique_speakers": item.metadata.unique_speakers,
+        "files_scanned": item.audio.files_scanned,
+        "total_duration_sec": item.audio.total_duration_sec,
+        "avg_duration_sec": item.audio.avg_duration_sec,
+        "clipped_files": item.audio.clipped_files,
+        "high_silence_files": item.audio.high_silence_files,
+        "noisy_files": item.audio.noisy_files,
+        "warnings": len(item.metadata.warnings) + len(item.audio.warnings),
+    }
+
+
+def generate_batch_markdown_report(result: BatchAuditResult) -> str:
+    """Render a combined cross-language summary as a Markdown table."""
+    lines = [
+        "# MDC Batch Audit Report",
+        "",
+        "| " + " | ".join(_BATCH_COLUMNS) + " |",
+        "| " + " | ".join("---" for _ in _BATCH_COLUMNS) + " |",
+    ]
+    for item in result.languages:
+        row = _batch_row(item)
+        cells = ["" if row[column] is None else str(row[column]) for column in _BATCH_COLUMNS]
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.extend(["", "## Warnings", ""])
+    if result.warnings:
+        lines.extend(f"- {warning}" for warning in result.warnings)
+    else:
+        lines.append("- None")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def generate_batch_csv_report(result: BatchAuditResult) -> str:
+    """Render a combined cross-language summary as CSV."""
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=_BATCH_COLUMNS)
+    writer.writeheader()
+    for item in result.languages:
+        writer.writerow(_batch_row(item))
+    return output.getvalue()
