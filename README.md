@@ -92,3 +92,15 @@ We welcome first-time and experienced contributors! Read [CONTRIBUTING.md](CONTR
 ## 📄 License
 
 This project's source code is licensed under the **MIT License** — see [LICENSE](LICENSE).
+
+---
+
+## 👥 Contributors
+
+Thanks to everyone who has contributed to **MDC-Audit**!
+
+<a href="https://github.com/likhitha827/MDC-Audit/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=likhitha827/MDC-Audit" alt="Contributors" />
+</a>
+
+If **MDC-Audit** helped you, feel free to star the repository! Stars are optional and never affect issue assignment or PR reviews.
