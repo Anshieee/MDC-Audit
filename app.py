@@ -13,6 +13,7 @@ from mdc_audit.auditor import (
     audit_audio_directory,
     audit_metadata,
     generate_csv_report,
+    generate_html_report,
     generate_json_report,
     generate_markdown_report,
     load_metadata_tsv,
@@ -220,6 +221,19 @@ with tab_report:
         data=csv_report,
         file_name="mdc_audit_report.csv",
         mime="text/csv",
+    )
+
+    html_report = generate_html_report(
+        dataset_name=dataset_name,
+        meta=meta_result,
+        audio=audio_result,
+        license_name=license_name,
+    )
+    st.download_button(
+        label="⬇️ Download HTML Report",
+        data=html_report,
+        file_name="mdc_audit_report.html",
+        mime="text/html",
     )
 
 # --- Side-by-Side Metadata Comparison (Issue #17) ---

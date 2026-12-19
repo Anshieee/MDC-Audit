@@ -13,6 +13,7 @@ from mdc_audit.auditor import (
     audit_audio_file,
     audit_metadata,
     generate_csv_report,
+    generate_html_report,
     generate_json_report,
     generate_markdown_report,
     load_metadata_tsv,
@@ -183,3 +184,97 @@ def test_audio_directory_reports_low_snr_clips(tmp_path: Path) -> None:
 
     assert result.noisy_files == 1
     assert any("estimated SNR below 30.0 dB" in warning for warning in result.warnings)
+
+
+def test_html_report_contains_sections_and_metrics(tmp_path: Path) -> None:
+    _, clips_dir = create_sample_dataset(tmp_path, num_clips=6)
+    meta = audit_metadata(
+        pd.DataFrame(
+            {
+                "client_id": [f"u{i}" for i in range(6)],
+                "sentence": ["hello world"] * 6,
+                "gender": ["male", "female"] * 3,
+                "age": ["twenties"] * 6,
+                "accents": ["Indian English"] * 6,
+            }
+        )
+    )
+    audio = audit_audio_directory(clips_dir, metadata=None)
+    report = generate_html_report(
+        "HTML <Dataset>", meta=meta, audio=audio, license_name="CC0-1.0"
+    )
+
+    assert report.startswith("<!DOCTYPE html>")
+    assert "<style>" in report
+    assert "HTML &lt;Dataset&gt;" in report
+    assert "CC0-1.0" in report
+    assert "Metadata &amp; Demographic Balance" in report
+    assert "Audio Health" in report
+    assert "Warnings &amp; Action Items" in report
+    assert "Gender Distribution" in report
+    assert "Per-Clip Audio Metrics" in report
+    assert "Total Clips" in report
+    assert "Files Scanned" in report
+    assert "http://" not in report and "https://" not in report
+    assert "<link" not in report and "<script" not in report
+
+
+def test_html_report_escapes_dataset_values() -> None:
+    meta = audit_metadata(
+        pd.DataFrame(
+            {
+                "sentence": ["hello"],
+                "gender": ["<script>alert('x')</script>"],
+                "age": ['"><img src=x onerror=alert(1)>'],
+                "accents": ["O'Brien"],
+            }
+        )
+    )
+    report = generate_html_report(
+        "<b>Unsafe</b>",
+        meta=meta,
+        license_name="<i>license</i>",
+    )
+
+    assert "<script>alert" not in report
+    assert "&lt;script&gt;alert(&#x27;x&#x27;)&lt;/script&gt;" in report
+    assert "<img src=x" not in report
+    assert "&lt;b&gt;Unsafe&lt;/b&gt;" in report
+    assert "&lt;i&gt;license&lt;/i&gt;" in report
+    assert "Gender imbalance" in report or "High missing metadata" in report
+
+
+def test_html_report_handles_missing_sections() -> None:
+    report = generate_html_report("Empty Audit")
+
+    assert "No metadata was provided for this audit." in report
+    assert "No audio was scanned for this audit." in report
+    assert "No major quality or balance warnings detected." in report
+
+
+def test_cli_infers_html_format_from_output_extension(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from mdc_audit.cli import app
+
+    tsv_path, clips_dir = create_sample_dataset(tmp_path / "data", num_clips=3)
+    output = tmp_path / "report.html"
+    runner = CliRunner()
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--metadata",
+            str(tsv_path),
+            "--audio-dir",
+            str(clips_dir),
+            "--output",
+            str(output),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    content = output.read_text(encoding="utf-8")
+    assert content.startswith("<!DOCTYPE html>")
+    assert "Audio Health" in content
