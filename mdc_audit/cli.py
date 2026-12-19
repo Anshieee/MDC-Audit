@@ -10,10 +10,13 @@ import typer
 from mdc_audit.auditor import (
     audit_audio_directory,
     audit_metadata,
+    generate_batch_csv_report,
+    generate_batch_markdown_report,
     generate_csv_report,
     generate_json_report,
     generate_markdown_report,
     load_metadata_tsv,
+    run_batch_audit,
 )
 from mdc_audit.sample_data import create_sample_dataset
 
@@ -119,6 +122,54 @@ def demo(
         license_name="CC0-1.0 (Synthetic Demo)",
     )
     typer.echo(report)
+
+
+@app.command()
+def batch(
+    parent_dir: Annotated[
+        Path,
+        typer.Argument(help="Parent directory containing language subfolders."),
+    ],
+    max_files: Annotated[
+        int,
+        typer.Option("--max-files", help="Maximum audio files to scan per language."),
+    ] = 200,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional path to save the report."),
+    ] = None,
+    snr_threshold_db: Annotated[
+        float,
+        typer.Option("--snr-threshold-db", help="Flag clips with estimated SNR below this dB value."),
+    ] = 20.0,
+    report_format: Annotated[
+        str,
+        typer.Option("--format", help="Report format: markdown or csv."),
+    ] = "markdown",
+) -> None:
+    """Audit every language dataset inside a parent directory."""
+    report_format = report_format.lower()
+    report_generators = {
+        "markdown": generate_batch_markdown_report,
+        "csv": generate_batch_csv_report,
+    }
+    if report_format not in report_generators:
+        raise typer.BadParameter("Choose one of: markdown, csv.", param_hint="--format")
+    try:
+        result = run_batch_audit(
+            parent_dir,
+            max_files=max_files,
+            snr_threshold_db=snr_threshold_db,
+        )
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    report = report_generators[report_format](result)
+    if output:
+        output.write_text(report, encoding="utf-8", newline="" if report_format == "csv" else None)
+        typer.echo(f"Report written to {output}")
+    else:
+        typer.echo(report)
 
 
 if __name__ == "__main__":
