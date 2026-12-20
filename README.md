@@ -77,6 +77,15 @@ mdc-audit demo
 mdc-audit run --metadata path/to/validated.tsv --audio-dir path/to/clips --output audit_report.md
 ```
 
+To print the installed version or check the required Python imports:
+
+```bash
+mdc-audit --version
+mdc-audit doctor
+```
+
+`doctor` reports every import and returns a nonzero exit code if any dependency fails to load.
+
 ### Supported metadata schemas
 
 `mdc-audit` accepts both Mozilla Data Collective metadata layouts:
