@@ -9,9 +9,12 @@ import pandas as pd
 import soundfile as sf
 
 from mdc_audit.auditor import (
+    SPONTANEOUS_SPEECH_COLUMNS,
+    adapt_metadata,
     audit_audio_directory,
     audit_audio_file,
     audit_metadata,
+    detect_metadata_schema,
     generate_csv_report,
     generate_html_report,
     generate_json_report,
@@ -250,6 +253,141 @@ def test_html_report_handles_missing_sections() -> None:
     assert "No metadata was provided for this audit." in report
     assert "No audio was scanned for this audit." in report
     assert "No major quality or balance warnings detected." in report
+
+
+def test_spontaneous_speech_adapter_maps_actual_schema(tmp_path: Path) -> None:
+    rows = [
+        {
+            "client_id": "speaker-a",
+            "audio_id": 1,
+            "audio_file": "spontaneous-speech-en-1.wav",
+            "duration_ms": 1500,
+            "prompt_id": 10,
+            "prompt": "Tell us about your day.",
+            "transcription": "Today was a calm and quiet day.",
+            "votes": 2,
+            "age": "thirties",
+            "gender": "female_feminine",
+            "accents": "British English",
+            "variant": "en-GB",
+            "language": "English",
+            "prompt_upvotes": 5,
+            "prompt_reports": 0,
+            "is_edited": 1,
+            "split": "train",
+            "char_per_sec": 18.5,
+            "quality_tags": "clean|validated",
+        },
+        {
+            "client_id": "speaker-b",
+            "audio_id": 2,
+            "audio_file": "spontaneous-speech-en-2.wav",
+            "duration_ms": 1800,
+            "prompt_id": 11,
+            "prompt": "Describe your home town.",
+            "transcription": "My home town has a river and old bridges.",
+            "votes": 1,
+            "age": "thirties",
+            "gender": "male_masculine",
+            "accents": "British English",
+            "variant": "en-GB",
+            "language": "English",
+            "prompt_upvotes": 3,
+            "prompt_reports": 0,
+            "is_edited": 0,
+            "split": "dev",
+            "char_per_sec": 20.0,
+            "quality_tags": "clean",
+        },
+    ]
+    assert set(SPONTANEOUS_SPEECH_COLUMNS) <= set(rows[0])
+    tsv_path = tmp_path / "ss-corpus-en.tsv"
+    pd.DataFrame(rows).to_csv(tsv_path, sep="\t", index=False)
+
+    raw = pd.read_csv(tsv_path, sep="\t", low_memory=False)
+    assert detect_metadata_schema(raw) == "spontaneous_speech"
+    adapted = adapt_metadata(raw)
+    assert list(adapted["path"]) == ["spontaneous-speech-en-1.wav", "spontaneous-speech-en-2.wav"]
+    assert list(adapted["sentence"]) == [
+        "Today was a calm and quiet day.",
+        "My home town has a river and old bridges.",
+    ]
+
+    df = load_metadata_tsv(tsv_path)
+    meta = audit_metadata(df)
+    assert meta.total_clips == 2
+    assert meta.unique_speakers == 2
+    assert meta.gender_distribution == {"female_feminine": 1, "male_masculine": 1}
+    assert meta.age_distribution == {"thirties": 2}
+    assert meta.accent_distribution == {"British English": 2}
+    assert meta.avg_sentence_words is not None and meta.avg_sentence_words > 0
+    assert meta.missing_values["path"] == 0
+    assert meta.missing_values["sentence"] == 0
+
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    for row in rows:
+        sf.write(clips / row["audio_file"], np.zeros(8000, dtype=np.float32), 8000)
+    audio = audit_audio_directory(clips, metadata=df)
+    assert audio.files_scanned == 2
+    assert all(metric.sentence_word_count is not None for metric in audio.file_metrics)
+    assert all(metric.speaking_rate_wps is not None for metric in audio.file_metrics)
+
+
+def test_adapter_preserves_existing_schema_and_does_not_mutate_input() -> None:
+    legacy = pd.DataFrame(
+        {
+            "client_id": ["u1"],
+            "path": ["clip-one.wav"],
+            "sentence": ["Legacy Common Voice sentence."],
+            "gender": ["female_feminine"],
+            "age": ["twenties"],
+            "accents": ["Indian English"],
+        }
+    )
+    original_columns = list(legacy.columns)
+    assert detect_metadata_schema(legacy) == "common_voice"
+    adapted = adapt_metadata(legacy)
+    assert list(legacy.columns) == original_columns
+    assert list(adapted.columns) == original_columns
+    assert adapted.equals(legacy)
+
+    both = legacy.assign(audio_file="other.wav", transcription="Other transcript")
+    result = adapt_metadata(both)
+    assert list(result["path"]) == ["clip-one.wav"]
+    assert list(result["sentence"]) == ["Legacy Common Voice sentence."]
+
+
+def test_spontaneous_speech_adapter_tolerates_missing_and_malformed_fields() -> None:
+    partial = pd.DataFrame(
+        {
+            "audio_file": ["clip.wav", None],
+                            "transcription": [123, None],
+            "quality_tags": [["unexpected"], None],
+        }
+    )
+    assert detect_metadata_schema(partial) == "spontaneous_speech"
+    meta = audit_metadata(partial)
+    assert meta.total_clips == 2
+    assert meta.unique_speakers is None
+    assert meta.missing_values["path"] == 1
+    assert meta.missing_values["sentence"] == 1
+    assert meta.gender_distribution == {}
+    assert meta.avg_sentence_words is not None
+
+    minimal = pd.DataFrame({"audio_file": ["only-audio.wav"]})
+    assert detect_metadata_schema(minimal) == "spontaneous_speech_partial"
+    minimal_meta = audit_metadata(minimal)
+    assert minimal_meta.total_clips == 1
+    assert minimal_meta.avg_sentence_words is None
+    assert minimal_meta.accent_distribution == {}
+
+    no_metadata = pd.DataFrame({"unrelated": ["value"]})
+    assert detect_metadata_schema(no_metadata) == "unknown"
+    assert audit_metadata(no_metadata).total_clips == 1
+
+    audio = audit_audio_directory(Path("does-not-exist"), metadata=partial)
+    assert audio.files_scanned == 0
 
 
 def test_cli_infers_html_format_from_output_extension(tmp_path: Path) -> None:

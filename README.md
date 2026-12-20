@@ -77,6 +77,15 @@ mdc-audit demo
 mdc-audit run --metadata path/to/validated.tsv --audio-dir path/to/clips --output audit_report.md
 ```
 
+### Supported metadata schemas
+
+`mdc-audit` accepts both Mozilla Data Collective metadata layouts:
+
+- **Common Voice / `validated.tsv`**: `path` and `sentence` are read directly.
+- **Spontaneous Speech (`ss-corpus-{locale}.tsv`)**: the adapter maps `audio_file` to `path` and `transcription` to `sentence`. Other documented fields (`client_id`, `audio_id`, `duration_ms`, `prompt_id`, `prompt`, `votes`, `age`, `gender`, `accents`, `variant`, `language`, `prompt_upvotes`, `prompt_reports`, `is_edited`, `split`, `char_per_sec`, `quality_tags`) are preserved for downstream use.
+
+When a file contains both layouts, the canonical `path` and `sentence` columns take precedence. Missing optional fields are left absent, and malformed cell values do not stop an audit. `load_metadata_tsv`, `audit_metadata`, and `audit_audio_directory` all normalize supported schemas.
+
 ---
 
 ## 📜 Dataset Licensing Note
