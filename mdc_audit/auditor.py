@@ -16,6 +16,35 @@ import soundfile as sf
 
 SUPPORTED_AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".mp3"}
 
+# Column mapping for Mozilla Data Collective Spontaneous Speech metadata.
+# Source fields are documented in the Common Voice cv-dataset repository
+# (datasets/spontaneous-speech/README.md) and in MDC dataset datasheets.
+SPONTANEOUS_SPEECH_COLUMNS = (
+    "client_id",
+    "audio_id",
+    "audio_file",
+    "duration_ms",
+    "prompt_id",
+    "prompt",
+    "transcription",
+    "votes",
+    "age",
+    "gender",
+    "accents",
+    "variant",
+    "language",
+    "prompt_upvotes",
+    "prompt_reports",
+    "is_edited",
+    "split",
+    "char_per_sec",
+    "quality_tags",
+)
+SPONTANEOUS_SPEECH_FIELD_MAP = {
+    "audio_file": "path",
+    "transcription": "sentence",
+}
+
 
 @dataclass
 class MetadataAuditResult:
@@ -65,17 +94,59 @@ class AudioAuditResult:
     noisy_files: int = 0
 
 
+def adapt_metadata(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize supported MDC metadata schemas into the canonical column names.
+
+    Existing canonical columns (``path`` and ``sentence``) always take precedence,
+    so validated.tsv files from Common Voice and previously adapted frames are
+    returned with the same values. The Spontaneous Speech schema stores the clip
+    filename in ``audio_file`` and the transcript in ``transcription``; those are
+    copied to ``path`` and ``sentence`` while all original columns are preserved.
+    Missing or optional columns are left absent without raising an error.
+    """
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Metadata must be a pandas DataFrame")
+    adapted = df.copy()
+    for source, target in SPONTANEOUS_SPEECH_FIELD_MAP.items():
+        if target not in adapted.columns and source in adapted.columns:
+            adapted[target] = adapted[source]
+    return adapted
+
+
+def detect_metadata_schema(df: pd.DataFrame) -> str:
+    """Identify the metadata layout without modifying the frame."""
+    columns = set(df.columns)
+    if {"path", "sentence"}.issubset(columns):
+        return "common_voice"
+    if {"audio_file", "transcription"}.issubset(columns):
+        return "spontaneous_speech"
+    if {"audio_file", "transcription"} & columns:
+        return "spontaneous_speech_partial"
+    return "unknown"
+
+
 def load_metadata_tsv(path: str | Path) -> pd.DataFrame:
-    """Load a Common Voice / MDC metadata TSV or CSV file."""
+    """Load an MDC metadata TSV or CSV file and normalize its schema."""
     file_path = Path(path)
     sep = "\t" if file_path.suffix.lower() == ".tsv" else ","
-    return pd.read_csv(file_path, sep=sep, low_memory=False)
+    return adapt_metadata(pd.read_csv(file_path, sep=sep, low_memory=False))
+
+
+def _column_series(df: pd.DataFrame, column: str) -> pd.Series | None:
+    """Return a single Series for a column, tolerating duplicate column names."""
+    if column not in df.columns:
+        return None
+    selected = df.loc[:, column]
+    if isinstance(selected, pd.DataFrame):
+        return selected.iloc[:, 0]
+    return selected
 
 
 def _normalized_counts(df: pd.DataFrame, column: str, top_n: int = 15) -> dict[str, int]:
-    if column not in df.columns:
+    series = _column_series(df, column)
+    if series is None:
         return {}
-    series = df[column].fillna("unspecified").astype(str).str.strip()
+    series = series.fillna("unspecified").astype(str).str.strip()
     series = series.replace("", "unspecified")
     counts = series.value_counts().head(top_n)
     return {str(k): int(v) for k, v in counts.items()}
@@ -83,17 +154,21 @@ def _normalized_counts(df: pd.DataFrame, column: str, top_n: int = 15) -> dict[s
 
 def audit_metadata(df: pd.DataFrame) -> MetadataAuditResult:
     """Audit metadata DataFrame for demographic balance, missing fields, and warnings."""
+    df = adapt_metadata(df)
     total_clips = len(df)
     warnings: list[str] = []
 
     unique_speakers: int | None = None
-    if "client_id" in df.columns:
-        unique_speakers = int(df["client_id"].nunique(dropna=True))
+    speaker_series = _column_series(df, "client_id")
+    if speaker_series is not None:
+        unique_speakers = int(speaker_series.nunique(dropna=True))
 
     key_columns = ["path", "sentence", "gender", "age", "accents", "accent"]
-    missing_values = {
-        col: int(df[col].isna().sum()) for col in key_columns if col in df.columns
-    }
+    missing_values = {}
+    for col in key_columns:
+        series = _column_series(df, col)
+        if series is not None:
+            missing_values[col] = int(series.isna().sum())
 
     gender_dist = _normalized_counts(df, "gender")
     age_dist = _normalized_counts(df, "age")
@@ -101,8 +176,9 @@ def audit_metadata(df: pd.DataFrame) -> MetadataAuditResult:
     accent_dist = _normalized_counts(df, accent_col)
 
     avg_sentence_words: float | None = None
-    if "sentence" in df.columns and total_clips > 0:
-        word_counts = df["sentence"].dropna().astype(str).str.split().str.len()
+    sentence_series = _column_series(df, "sentence")
+    if sentence_series is not None and total_clips > 0:
+        word_counts = sentence_series.dropna().astype(str).str.split().str.len()
         if not word_counts.empty:
             avg_sentence_words = round(float(word_counts.mean()), 2)
 
@@ -249,11 +325,20 @@ def audit_audio_directory(
     )[:max_files]
 
     sentence_by_path: dict[str, str] = {}
-    if metadata is not None and {"path", "sentence"}.issubset(metadata.columns):
-        for _, row in metadata[["path", "sentence"]].dropna(subset=["path", "sentence"]).iterrows():
-            metadata_path = str(row["path"]).replace("\\", "/").strip()
-            sentence_by_path[metadata_path] = str(row["sentence"])
-            sentence_by_path[Path(metadata_path).name] = str(row["sentence"])
+    adapted = adapt_metadata(metadata) if metadata is not None else None
+    if adapted is not None:
+        paths = _column_series(adapted, "path")
+        sentences = _column_series(adapted, "sentence")
+    else:
+        paths = sentences = None
+    if paths is not None and sentences is not None:
+        for raw_path, raw_sentence in zip(paths, sentences):
+            if pd.isna(raw_path) or pd.isna(raw_sentence):
+                continue
+            metadata_path = str(raw_path).replace("\\", "/").strip()
+            sentence = str(raw_sentence)
+            sentence_by_path[metadata_path] = sentence
+            sentence_by_path[Path(metadata_path).name] = sentence
 
     metrics: list[AudioFileMetrics] = []
     sample_rates: dict[int, int] = {}

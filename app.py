@@ -10,6 +10,7 @@ import plotly.express as px
 import streamlit as st
 
 from mdc_audit.auditor import (
+    adapt_metadata,
     audit_audio_directory,
     audit_metadata,
     generate_csv_report,
@@ -57,7 +58,7 @@ elif mode == "Upload Metadata TSV/CSV":
     uploaded = st.sidebar.file_uploader("Upload `validated.tsv` or `.csv`", type=["tsv", "csv"])
     if uploaded is not None:
         sep = "\t" if uploaded.name.lower().endswith(".tsv") else ","
-        meta_df = pd.read_csv(uploaded, sep=sep, low_memory=False)
+        meta_df = adapt_metadata(pd.read_csv(uploaded, sep=sep, low_memory=False))
     local_audio = st.sidebar.text_input("Optional local audio folder path", value="")
     if local_audio.strip():
         candidate = Path(local_audio.strip())
