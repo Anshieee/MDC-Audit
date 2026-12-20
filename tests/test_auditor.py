@@ -416,3 +416,31 @@ def test_cli_infers_html_format_from_output_extension(tmp_path: Path) -> None:
     content = output.read_text(encoding="utf-8")
     assert content.startswith("<!DOCTYPE html>")
     assert "Audio Health" in content
+
+
+def test_gender_warning_threshold_is_configurable() -> None:
+    df = pd.DataFrame({"gender": ["male_masculine"] * 6 + ["female_feminine"] * 4})
+    default = audit_metadata(df)
+    sensitive = audit_metadata(df, gender_imbalance_threshold=0.55)
+    boundary = audit_metadata(df, gender_imbalance_threshold=0.60)
+
+    assert not any("Gender imbalance" in warning for warning in default.warnings)
+    assert any("Gender imbalance" in warning for warning in sensitive.warnings)
+    assert not any("Gender imbalance" in warning for warning in boundary.warnings)
+
+
+def test_audio_warning_thresholds_are_configurable(tmp_path: Path) -> None:
+    samples = np.array([0.0, 0.20, 0.50, 0.80, 0.995, 0.10], dtype=np.float32)
+    sf.write(tmp_path / "threshold.wav", samples, 8000)
+
+    default = audit_audio_directory(tmp_path)
+    custom = audit_audio_directory(tmp_path, clip_threshold=0.90, silence_warn_ratio=0.15)
+    strict_clip = audit_audio_directory(tmp_path, clip_threshold=1.00)
+
+    assert default.clipped_files == 1
+    assert default.high_silence_files == 0
+    assert custom.clipped_files == 1
+    assert custom.high_silence_files == 1
+    assert strict_clip.clipped_files == 0
+    assert any(">= 0.90" in warning for warning in custom.warnings)
+    assert any(">= 15% silence" in warning for warning in custom.warnings)

@@ -43,6 +43,22 @@ with st.sidebar:
     max_audio_files = st.slider("Max audio clips to scan", 10, 500, 100, step=10)
     snr_threshold_db = st.slider("Noisy-clip SNR threshold (dB)", 0.0, 40.0, 20.0, step=1.0)
 
+    st.divider()
+    st.header("Warning Thresholds")
+    gender_imbalance_percent = st.slider(
+        "Gender imbalance threshold (%)", 50, 100, 70, step=1,
+        help="Warn when one labeled gender exceeds this percentage of labeled clips.",
+    )
+    clipping_threshold = st.slider(
+        "Audio clipping peak threshold", 0.80, 1.00, 0.99, step=0.01,
+        format="%.2f",
+        help="Flag audio with a peak amplitude at or above this threshold.",
+    )
+    silence_percent = st.slider(
+        "High-silence threshold (%)", 0, 100, 50, step=5,
+        help="Warn when at least this percentage of a clip is silent.",
+    )
+
 meta_df: pd.DataFrame | None = None
 audio_dir_path: Path | None = None
 
@@ -79,13 +95,19 @@ if meta_df is None and audio_dir_path is None:
     st.info("Select **Load Built-in Sample Dataset** or provide your Mozilla Data Collective files in the sidebar.")
     st.stop()
 
-meta_result = audit_metadata(meta_df) if meta_df is not None else None
+meta_result = (
+    audit_metadata(meta_df, gender_imbalance_threshold=gender_imbalance_percent / 100)
+    if meta_df is not None
+    else None
+)
 audio_result = (
     audit_audio_directory(
         audio_dir_path,
         max_files=max_audio_files,
         metadata=meta_df,
         snr_threshold_db=snr_threshold_db,
+        clip_threshold=clipping_threshold,
+        silence_warn_ratio=silence_percent / 100,
     )
     if audio_dir_path is not None
     else None
