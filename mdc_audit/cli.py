@@ -2,30 +2,58 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from mdc_audit.auditor import (
-    audit_audio_directory,
-    audit_metadata,
-    generate_batch_csv_report,
-    generate_batch_markdown_report,
-    generate_csv_report,
-    generate_html_report,
-    generate_json_report,
-    generate_markdown_report,
-    load_metadata_tsv,
-    run_batch_audit,
-)
-from mdc_audit.sample_data import create_sample_dataset
+from mdc_audit import __version__
+
+_REQUIRED_IMPORTS = ("pandas", "numpy", "soundfile", "librosa", "plotly", "streamlit")
 
 app = typer.Typer(
     name="mdc-audit",
     help="Deterministic quality, demographic balance, and audio health auditor for Mozilla Data Collective datasets.",
     add_completion=False,
 )
+
+
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(__version__)
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_show_version, is_eager=True, help="Show the package version."
+        ),
+    ] = False,
+) -> None:
+    """Inspect the installation or audit a dataset."""
+
+
+@app.command()
+def doctor() -> None:
+    """Check that the required audit and dashboard dependencies import."""
+    typer.echo(f"mdc-audit {__version__}")
+    failed = False
+    for name in _REQUIRED_IMPORTS:
+        try:
+            import_module(name)
+        except Exception as exc:  # noqa: BLE001 - report every import failure
+            # Native dependencies can fail with errors other than ImportError.
+            typer.echo(f"[FAIL] {name}: {type(exc).__name__}: {exc}", err=True)
+            failed = True
+        else:
+            typer.echo(f"[OK] {name}")
+    if failed:
+        typer.echo("Check the errors above and reinstall the dependencies if needed.", err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -70,6 +98,16 @@ def run(
     if metadata is None and audio_dir is None:
         typer.echo("Provide --metadata and/or --audio-dir (or run `mdc-audit demo`).", err=True)
         raise typer.Exit(code=1)
+
+    from mdc_audit.auditor import (
+        audit_audio_directory,
+        audit_metadata,
+        generate_csv_report,
+        generate_html_report,
+        generate_json_report,
+        generate_markdown_report,
+        load_metadata_tsv,
+    )
 
     report_generators = {
         "markdown": generate_markdown_report,
@@ -129,6 +167,14 @@ def demo(
     ] = Path("sample_mdc_dataset"),
 ) -> None:
     """Generate a synthetic MDC dataset and run a full audit on it."""
+    from mdc_audit.auditor import (
+        audit_audio_directory,
+        audit_metadata,
+        generate_markdown_report,
+        load_metadata_tsv,
+    )
+    from mdc_audit.sample_data import create_sample_dataset
+
     tsv_path, clips_dir = create_sample_dataset(out_dir)
     meta_result = audit_metadata(load_metadata_tsv(tsv_path))
     audio_result = audit_audio_directory(clips_dir)
@@ -165,6 +211,12 @@ def batch(
     ] = "markdown",
 ) -> None:
     """Audit every language dataset inside a parent directory."""
+    from mdc_audit.auditor import (
+        generate_batch_csv_report,
+        generate_batch_markdown_report,
+        run_batch_audit,
+    )
+
     report_format = report_format.lower()
     report_generators = {
         "markdown": generate_batch_markdown_report,
