@@ -1,0 +1,13 @@
+# Only these project files are needed at build time. Datasets, credentials,
+# virtualenvs, Git history and generated reports stay out of the context.
+**
+!Dockerfile
+!.dockerignore
+!requirements.txt
+!pyproject.toml
+!README.md
+!LICENSE
+!app.py
+!mdc_audit/
+mdc_audit/**
+!mdc_audit/**/*.py

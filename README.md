@@ -77,6 +77,34 @@ mdc-audit demo
 mdc-audit run --metadata path/to/validated.tsv --audio-dir path/to/clips --output audit_report.md
 ```
 
+## Run with Docker
+
+From the repository root, build the image:
+
+```bash
+docker build -t mdc-audit .
+```
+
+Start the dashboard and open http://localhost:8501. The port is bound to the host loopback interface, so the dashboard is not exposed on your local network.
+
+```bash
+docker run --rm -p 127.0.0.1:8501:8501 mdc-audit
+```
+
+Use the same image to run the CLI. The demo generates synthetic data inside the temporary container.
+
+```bash
+docker run --rm mdc-audit mdc-audit demo
+```
+
+For a local dataset, mount its directory read-only. This example assumes it contains `validated.tsv` and a `clips` directory; replace `/absolute/path/to/dataset` with the full host path. The shell writes the report to the host, so the container does not need write access to the dataset.
+
+```bash
+docker run --rm -v "/absolute/path/to/dataset:/data:ro" mdc-audit mdc-audit run --metadata /data/validated.tsv --audio-dir /data/clips > audit_report.md
+```
+
+To use that dataset in the dashboard, add the same mount to the dashboard command, then enter the paths under `/data` in its sidebar.
+
 ### Supported metadata schemas
 
 `mdc-audit` accepts both Mozilla Data Collective metadata layouts:
