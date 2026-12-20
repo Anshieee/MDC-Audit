@@ -152,7 +152,10 @@ def _normalized_counts(df: pd.DataFrame, column: str, top_n: int = 15) -> dict[s
     return {str(k): int(v) for k, v in counts.items()}
 
 
-def audit_metadata(df: pd.DataFrame) -> MetadataAuditResult:
+def audit_metadata(
+    df: pd.DataFrame,
+    gender_imbalance_threshold: float = 0.70,
+) -> MetadataAuditResult:
     """Audit metadata DataFrame for demographic balance, missing fields, and warnings."""
     df = adapt_metadata(df)
     total_clips = len(df)
@@ -188,7 +191,7 @@ def audit_metadata(df: pd.DataFrame) -> MetadataAuditResult:
         if known_gender:
             top_gender, top_count = max(known_gender.items(), key=lambda item: item[1])
             ratio = top_count / sum(known_gender.values())
-            if ratio > 0.70:
+            if ratio > gender_imbalance_threshold:
                 warnings.append(
                     f"Gender imbalance: '{top_gender}' accounts for {ratio:.0%} of labeled clips."
                 )
@@ -317,6 +320,7 @@ def audit_audio_directory(
     slow_speaking_rate_wps: float = 1.0,
     fast_speaking_rate_wps: float = 4.0,
     snr_threshold_db: float = 20.0,
+    clip_threshold: float = 0.99,
 ) -> AudioAuditResult:
     """Scan audio files in a directory and aggregate quality metrics."""
     directory = Path(audio_dir)
@@ -354,6 +358,7 @@ def audit_audio_directory(
                 slow_speaking_rate_wps=slow_speaking_rate_wps,
                 fast_speaking_rate_wps=fast_speaking_rate_wps,
                 snr_threshold_db=snr_threshold_db,
+                clip_threshold=clip_threshold,
             )
         except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive for corrupt files
             warnings.append(f"Failed to read {file_path.name}: {exc}")
@@ -373,7 +378,9 @@ def audit_audio_directory(
             f"Inconsistent sample rates detected: {sorted(sample_rates.keys())}."
         )
     if clipped_files > 0:
-        warnings.append(f"{clipped_files} clip(s) show amplitude clipping (>= 0.99).")
+        warnings.append(
+            f"{clipped_files} clip(s) show amplitude clipping (>= {clip_threshold:.2f})."
+        )
     if high_silence_files > 0:
         warnings.append(
             f"{high_silence_files} clip(s) contain >= {silence_warn_ratio:.0%} silence/dead air."
