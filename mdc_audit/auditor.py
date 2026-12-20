@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 from dataclasses import asdict, dataclass, field
@@ -471,6 +472,251 @@ def generate_csv_report(
     writer.writerow(("section", "metric", "value"))
     writer.writerows(rows)
     return output.getvalue()
+
+
+def _html_escape(value: Any) -> str:
+    """Escape a value for safe inclusion in HTML text or attributes."""
+    if value is None:
+        return "N/A"
+    return html.escape(str(value), quote=True)
+
+
+def _html_distribution_table(mapping: dict[Any, int], label: str) -> str:
+    """Render a distribution mapping as a small HTML table."""
+    if not mapping:
+        return '<p class="muted">Not available.</p>'
+    total = sum(mapping.values()) or 1
+    rows = []
+    for key, value in mapping.items():
+        pct = 100.0 * value / total
+        rows.append(
+            "<tr>"
+            f"<td>{_html_escape(key)}</td>"
+            f'<td class="num">{_html_escape(value)}</td>'
+            f'<td class="num">{pct:.1f}%</td>'
+            f'<td><span class="bar" style="width:{pct:.1f}%"></span></td>'
+            "</tr>"
+        )
+    return (
+        '<table class="data">'
+        f"<caption>{_html_escape(label)}</caption>"
+        "<thead><tr><th>Value</th><th>Clips</th><th>Share</th><th></th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody>"
+        "</table>"
+    )
+
+
+def _html_metric_rows(rows: list[tuple[str, Any]]) -> str:
+    return "".join(
+        f'<tr><th>{_html_escape(label)}</th><td class="num">{_html_escape(value)}</td></tr>'
+        for label, value in rows
+    )
+
+
+def _html_file_metrics_table(audio: AudioAuditResult) -> str:
+    if not audio.file_metrics:
+        return ""
+    headers = [
+        "Filename",
+        "Duration (s)",
+        "Sample Rate (Hz)",
+        "Channels",
+        "RMS (dB)",
+        "Peak",
+        "Clipped",
+        "Silence Ratio",
+        "SNR (dB)",
+        "Speaking Rate (wps)",
+    ]
+    head = "".join(f"<th>{_html_escape(h)}</th>" for h in headers)
+    body = []
+    for m in audio.file_metrics:
+        cells = [
+            m.filename,
+            m.duration_sec,
+            m.sample_rate,
+            m.channels,
+            m.rms_db,
+            m.peak_amplitude,
+            "Yes" if m.is_clipped else "No",
+            m.silence_ratio,
+            m.snr_db if m.snr_db is not None else "N/A",
+            m.speaking_rate_wps if m.speaking_rate_wps is not None else "N/A",
+        ]
+        body.append(
+            "<tr>" + "".join(f'<td class="num">{_html_escape(c)}</td>' for c in cells) + "</tr>"
+        )
+    return (
+        '<h3>Per-Clip Audio Metrics</h3>'
+        '<div class="table-wrap">'
+        f'<table class="data"><thead><tr>{head}</tr></thead>'
+        f"<tbody>{''.join(body)}</tbody></table>"
+        "</div>"
+    )
+
+
+_HTML_STYLE = """
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 2rem 1rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: #f4f6fa; color: #1f2937; line-height: 1.5;
+}
+main.report { max-width: 960px; margin: 0 auto; background: #fff;
+  border-radius: 12px; padding: 2rem; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
+header.report-header { border-bottom: 2px solid #e5e7eb; padding-bottom: 1rem; margin-bottom: 1.5rem; }
+header.report-header h1 { margin: 0 0 0.25rem; font-size: 1.6rem; color: #111827; }
+header.report-header .dataset-name { margin: 0; font-size: 1.15rem; font-weight: 600; }
+header.report-header .license { margin: 0.5rem 0 0; color: #4b5563; }
+section { margin-bottom: 2rem; }
+h2 { font-size: 1.25rem; border-left: 4px solid #4f46e5; padding-left: 0.6rem; margin: 1.5rem 0 0.75rem; }
+h3 { font-size: 1.05rem; margin: 1.25rem 0 0.5rem; color: #374151; }
+code { background: #eef2ff; padding: 0.1rem 0.35rem; border-radius: 4px; }
+table.data { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1rem; font-size: 0.92rem; }
+table.data caption { text-align: left; font-weight: 600; padding: 0.35rem 0; color: #374151; }
+table.data th, table.data td { border: 1px solid #e5e7eb; padding: 0.4rem 0.6rem; text-align: left; }
+table.data thead th { background: #f9fafb; }
+table.data td.num, table.data th + td.num { text-align: right; white-space: nowrap; }
+.table-wrap { overflow-x: auto; }
+.bar { display: inline-block; height: 0.7rem; background: #4f46e5; border-radius: 3px; min-width: 1px; }
+.warnings { list-style: none; padding: 0; margin: 0; }
+.warnings li { background: #fff7ed; border-left: 4px solid #f97316;
+  padding: 0.6rem 0.8rem; margin-bottom: 0.5rem; border-radius: 4px; }
+.success { background: #ecfdf5; border-left: 4px solid #10b981;
+  padding: 0.6rem 0.8rem; border-radius: 4px; }
+.muted { color: #6b7280; }
+footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #e5e7eb;
+  font-size: 0.8rem; color: #6b7280; }
+@media print {
+  body { background: #fff; padding: 0; }
+  main.report { box-shadow: none; padding: 0; max-width: none; }
+}
+"""
+
+
+def generate_html_report(
+    dataset_name: str,
+    meta: MetadataAuditResult | None = None,
+    audio: AudioAuditResult | None = None,
+    license_name: str = "Verify on Mozilla Data Collective",
+) -> str:
+    """Render a clean, styled, self-contained HTML audit report.
+
+    The output has no external assets (CSS is inlined) and escapes all
+    dataset-provided values so they can be embedded safely.
+    """
+    data = _report_data(dataset_name, meta, audio, license_name)
+    safe_name = _html_escape(dataset_name)
+    parts: list[str] = [
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>MDC Audit Report: {safe_name}</title>",
+        f"<style>{_HTML_STYLE}</style>",
+        "</head>",
+        "<body>",
+        '<main class="report">',
+        '<header class="report-header">',
+        "<h1>MDC Dataset Audit Report</h1>",
+        f'<p class="dataset-name">{safe_name}</p>',
+        f'<p class="license">Dataset License: <code>{_html_escape(license_name)}</code></p>',
+        "</header>",
+    ]
+
+    parts.append('<section id="metadata">')
+    parts.append("<h2>1. Metadata &amp; Demographic Balance</h2>")
+    if meta is not None:
+        missing = ", ".join(f"{k}: {v}" for k, v in meta.missing_values.items()) or "None"
+        parts.append(
+            '<table class="data"><tbody>'
+            + _html_metric_rows(
+                [
+                    ("Total Clips", meta.total_clips),
+                    ("Unique Speakers", meta.unique_speakers),
+                    (
+                        "Avg. Sentence Length (words)",
+                        meta.avg_sentence_words,
+                    ),
+                    ("Missing Values", missing),
+                ]
+            )
+            + "</tbody></table>"
+        )
+        parts.append("<h3>Gender Distribution</h3>")
+        parts.append(_html_distribution_table(meta.gender_distribution, "Gender Distribution"))
+        parts.append("<h3>Age Distribution</h3>")
+        parts.append(_html_distribution_table(meta.age_distribution, "Age Distribution"))
+        parts.append("<h3>Top Accents</h3>")
+        parts.append(_html_distribution_table(meta.accent_distribution, "Top Accents"))
+    else:
+        parts.append('<p class="muted">No metadata was provided for this audit.</p>')
+    parts.append("</section>")
+
+    parts.append('<section id="audio">')
+    parts.append("<h2>2. Audio Health</h2>")
+    if audio is not None:
+        sample_rates = ", ".join(
+            f"{rate} Hz x {count}" for rate, count in sorted(audio.sample_rates.items())
+        ) or "N/A"
+        parts.append(
+            '<table class="data"><tbody>'
+            + _html_metric_rows(
+                [
+                    ("Files Scanned", audio.files_scanned),
+                    ("Total Duration (s)", audio.total_duration_sec),
+                    ("Avg. Duration (s/clip)", audio.avg_duration_sec),
+                    ("Sample Rates", sample_rates),
+                    ("Clipped Files", audio.clipped_files),
+                    ("High-Silence Files", audio.high_silence_files),
+                    ("Noisy Files (low SNR)", audio.noisy_files),
+                    (
+                        "SNR Measured Clips",
+                        sum(m.snr_db is not None for m in audio.file_metrics),
+                    ),
+                    (
+                        "Speaking-Rate Measured Clips",
+                        sum(m.speaking_rate_wps is not None for m in audio.file_metrics),
+                    ),
+                    (
+                        "Slow Speaking-Rate Clips",
+                        sum(m.speaking_rate_flag == "slow" for m in audio.file_metrics),
+                    ),
+                    (
+                        "Fast Speaking-Rate Clips",
+                        sum(m.speaking_rate_flag == "fast" for m in audio.file_metrics),
+                    ),
+                ]
+            )
+            + "</tbody></table>"
+        )
+        parts.append(_html_file_metrics_table(audio))
+    else:
+        parts.append('<p class="muted">No audio was scanned for this audit.</p>')
+    parts.append("</section>")
+
+    parts.append('<section id="warnings">')
+    parts.append("<h2>3. Warnings &amp; Action Items</h2>")
+    warnings = data["warnings"]
+    if warnings:
+        items = "".join(f"<li>{_html_escape(w)}</li>" for w in warnings)
+        parts.append(f'<ul class="warnings">{items}</ul>')
+    else:
+        parts.append(
+            '<p class="success">No major quality or balance warnings detected.</p>'
+        )
+    parts.append("</section>")
+
+    parts.extend(
+        [
+            '<footer>Generated by MDC Dataset Quality &amp; Bias Auditor (mdc-audit).</footer>',
+            "</main>",
+            "</body>",
+            "</html>",
+        ]
+    )
+    return "\n".join(parts) + "\n"
 
 
 @dataclass

@@ -13,6 +13,7 @@ from mdc_audit.auditor import (
     generate_batch_csv_report,
     generate_batch_markdown_report,
     generate_csv_report,
+    generate_html_report,
     generate_json_report,
     generate_markdown_report,
     load_metadata_tsv,
@@ -58,23 +59,39 @@ def run(
         typer.Option("--snr-threshold-db", help="Flag clips with estimated SNR below this dB value."),
     ] = 20.0,
     report_format: Annotated[
-        str,
-        typer.Option("--format", help="Report format: markdown, json, or csv."),
-    ] = "markdown",
+        str | None,
+        typer.Option(
+            "--format",
+            help="Report format: markdown, json, csv, or html (defaults to --output extension, else markdown).",
+        ),
+    ] = None,
 ) -> None:
     """Audit metadata and/or an audio directory and print a report."""
     if metadata is None and audio_dir is None:
         typer.echo("Provide --metadata and/or --audio-dir (or run `mdc-audit demo`).", err=True)
         raise typer.Exit(code=1)
 
-    report_format = report_format.lower()
     report_generators = {
         "markdown": generate_markdown_report,
         "json": generate_json_report,
         "csv": generate_csv_report,
+        "html": generate_html_report,
     }
+    if report_format is None:
+        suffix = output.suffix.lower() if output else ""
+        report_format = {
+            ".html": "html",
+            ".htm": "html",
+            ".json": "json",
+            ".csv": "csv",
+            ".md": "markdown",
+        }.get(suffix, "markdown")
+    else:
+        report_format = report_format.lower()
     if report_format not in report_generators:
-        raise typer.BadParameter("Choose one of: markdown, json, csv.", param_hint="--format")
+        raise typer.BadParameter(
+            "Choose one of: markdown, json, csv, html.", param_hint="--format"
+        )
 
     metadata_df = load_metadata_tsv(metadata) if metadata else None
     meta_result = audit_metadata(metadata_df) if metadata_df is not None else None
