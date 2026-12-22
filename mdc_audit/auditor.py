@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
+from mdc_audit import spectrum
+
 SUPPORTED_AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".mp3"}
 
 # Column mapping for Mozilla Data Collective Spontaneous Speech metadata.
@@ -945,3 +947,37 @@ def generate_batch_csv_report(result: BatchAuditResult) -> str:
     for item in result.languages:
         writer.writerow(_batch_row(item))
     return output.getvalue()
+
+
+# --- Spectrogram & frequency-cutoff inspector (Issue #50) ---
+# The implementation lives in mdc_audit.spectrum; it is exposed here through thin
+# wrappers so the helpers can be imported from mdc_audit.auditor as requested.
+
+
+def compute_log_spectrogram(
+    audio: np.ndarray,
+    sample_rate: int,
+    n_fft: int = 2048,
+    hop_length: int | None = None,
+    top_db: float = 80.0,
+) -> spectrum.SpectrogramData:
+    """Compute a log-magnitude STFT spectrogram (dB relative to the peak) with librosa."""
+    return spectrum.compute_log_spectrogram(
+        audio, sample_rate, n_fft=n_fft, hop_length=hop_length, top_db=top_db
+    )
+
+
+def estimate_frequency_cutoff(
+    spectrogram: spectrum.SpectrogramData,
+) -> spectrum.CutoffEstimate:
+    """Estimate a sharp high-frequency rolloff and flag low-bandwidth (upsampled) audio."""
+    return spectrum.estimate_frequency_cutoff(spectrogram)
+
+
+def inspect_audio_clip(
+    file_path: str | Path,
+    max_seconds: float = 30.0,
+    n_fft: int = 2048,
+) -> spectrum.ClipInspection:
+    """Inspect one clip's spectrogram and frequency cutoff; bad files return an error status."""
+    return spectrum.inspect_audio_clip(file_path, max_seconds=max_seconds, n_fft=n_fft)
