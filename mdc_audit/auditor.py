@@ -94,6 +94,8 @@ class AudioAuditResult:
     file_metrics: list[AudioFileMetrics] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     noisy_files: int = 0
+    missing_on_disk_clips: int = 0
+    orphan_audio_files: int = 0
 
 
 def adapt_metadata(df: pd.DataFrame) -> pd.DataFrame:
@@ -344,9 +346,10 @@ def audit_audio_directory(
 ) -> AudioAuditResult:
     """Scan audio files in a directory and aggregate quality metrics."""
     directory = Path(audio_dir)
-    audio_files = sorted(
+    all_audio_files = sorted(
         p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
-    )[:max_files]
+    )
+    audio_files = all_audio_files[:max_files]
 
     sentence_by_path: dict[str, str] = {}
     adapted = adapt_metadata(metadata) if metadata is not None else None
@@ -355,6 +358,19 @@ def audit_audio_directory(
         sentences = _column_series(adapted, "sentence")
     else:
         paths = sentences = None
+
+    metadata_paths: set[str] = set()
+
+    if paths is not None:
+        for raw_path in paths:
+            if pd.isna(raw_path):
+                continue
+
+            metadata_path = str(raw_path).replace("\\", "/").strip()
+
+            if metadata_path:
+                metadata_paths.add(metadata_path)
+
     if paths is not None and sentences is not None:
         for raw_path, raw_sentence in zip(paths, sentences):
             if pd.isna(raw_path) or pd.isna(raw_sentence):
@@ -364,9 +380,33 @@ def audit_audio_directory(
             sentence_by_path[metadata_path] = sentence
             sentence_by_path[Path(metadata_path).name] = sentence
 
+    audio_paths = {
+        file_path.relative_to(directory).as_posix()
+        for file_path in all_audio_files
+        }
+
+    missing_paths = set()
+    orphan_paths = set()
+
+    if paths is not None:
+        missing_paths = metadata_paths - audio_paths
+        orphan_paths = audio_paths - metadata_paths
+
+    missing_on_disk_clips = len(missing_paths)
+    orphan_audio_files = len(orphan_paths)
+
     metrics: list[AudioFileMetrics] = []
     sample_rates: dict[int, int] = {}
     warnings: list[str] = []
+    if missing_on_disk_clips > 0:
+        warnings.append(
+            f"{missing_on_disk_clips} metadata-referenced clip(s) are missing on disk."
+        )
+
+    if orphan_audio_files > 0:
+         warnings.append(
+             f"{orphan_audio_files} audio file(s) are not referenced in metadata."
+        )
 
     for file_path in audio_files:
         try:
@@ -434,6 +474,8 @@ def audit_audio_directory(
         file_metrics=metrics,
         warnings=warnings,
         noisy_files=noisy_files,
+        missing_on_disk_clips=missing_on_disk_clips,
+        orphan_audio_files=orphan_audio_files,
     )
 
 
@@ -476,6 +518,8 @@ def generate_markdown_report(
             [
                 "## 2. Audio Health",
                 f"- **Files Scanned:** {audio.files_scanned}",
+                f"- **Missing-on-Disk Clips:** {audio.missing_on_disk_clips}",
+                f"- **Orphan Audio Files:** {audio.orphan_audio_files}",
                 f"- **Total Duration:** {audio.total_duration_sec}s (avg {audio.avg_duration_sec}s/clip)",
                 f"- **Sample Rates (Hz):** {audio.sample_rates}",
                 f"- **Clipped Files:** {audio.clipped_files}",
@@ -777,6 +821,8 @@ def generate_html_report(
             + _html_metric_rows(
                 [
                     ("Files Scanned", audio.files_scanned),
+                    ("Missing-on-Disk Clips", audio.missing_on_disk_clips),
+                    ("Orphan Audio Files", audio.orphan_audio_files),
                     ("Total Duration (s)", audio.total_duration_sec),
                     ("Avg. Duration (s/clip)", audio.avg_duration_sec),
                     ("Sample Rates", sample_rates),
