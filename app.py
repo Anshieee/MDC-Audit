@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 import soundfile as sf
 import streamlit as st
 
+from mdc_audit.audio_preview import list_flagged_wav_clips, read_wav_preview
 from mdc_audit.auditor import (
     adapt_metadata,
     audit_audio_directory,
@@ -22,7 +23,6 @@ from mdc_audit.auditor import (
     generate_markdown_report,
     load_metadata_tsv,
 )
-from mdc_audit.audio_preview import list_flagged_wav_clips, read_wav_preview
 from mdc_audit.sample_data import create_sample_dataset
 from mdc_audit.spectrum import (
     SUPPORTED_INSPECTION_EXTENSIONS,
