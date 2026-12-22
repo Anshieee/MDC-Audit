@@ -444,3 +444,37 @@ def test_audio_warning_thresholds_are_configurable(tmp_path: Path) -> None:
     assert strict_clip.clipped_files == 0
     assert any(">= 0.90" in warning for warning in custom.warnings)
     assert any(">= 15% silence" in warning for warning in custom.warnings)
+
+def test_duration_weighted_demographic_balance(tmp_path):
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+
+    # Create two audio files with different durations.
+    sf.write(clips_dir / "male.wav", np.zeros(16000), 8000)
+    sf.write(clips_dir / "female.wav", np.zeros(32000), 8000)
+
+    metadata = pd.DataFrame({
+        "path": ["male.wav", "female.wav"],
+        "sentence": ["Hello there", "Good morning"],
+        "gender": ["male", "female"],
+        "accents": ["Indian", "British"],
+    })
+
+    result = audit_audio_directory(
+        clips_dir,
+        metadata=metadata,
+    )
+
+    # Male: 2 seconds; Female: 4 seconds.
+    assert np.isclose(result.gender_duration_hours["male"],2 / 3600,atol=1e-6,)
+
+    assert np.isclose(
+        result.gender_duration_hours["female"], 4 / 3600,atol=1e-6,
+    )
+
+    assert np.isclose(
+        result.accent_duration_hours["Indian"], 2 / 3600,atol=1e-6,
+    )
+    assert np.isclose(
+        result.accent_duration_hours["British"], 4 / 3600,atol=1e-6,
+    )

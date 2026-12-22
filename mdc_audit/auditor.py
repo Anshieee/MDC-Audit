@@ -92,6 +92,8 @@ class AudioAuditResult:
     file_metrics: list[AudioFileMetrics] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     noisy_files: int = 0
+    gender_duration_hours: dict[str, float] = field(default_factory=dict)
+    accent_duration_hours: dict[str, float] = field(default_factory=dict)
 
 
 def adapt_metadata(df: pd.DataFrame) -> pd.DataFrame:
@@ -329,24 +331,53 @@ def audit_audio_directory(
     )[:max_files]
 
     sentence_by_path: dict[str, str] = {}
+    demographics_by_path: dict[str, tuple[str, str]] = {}
     adapted = adapt_metadata(metadata) if metadata is not None else None
     if adapted is not None:
         paths = _column_series(adapted, "path")
         sentences = _column_series(adapted, "sentence")
+        genders = _column_series(adapted, "gender")
+        accent_column = "accents" if "accents" in adapted.columns else "accent"
+        accents = _column_series(adapted, accent_column)
     else:
-        paths = sentences = None
-    if paths is not None and sentences is not None:
-        for raw_path, raw_sentence in zip(paths, sentences):
-            if pd.isna(raw_path) or pd.isna(raw_sentence):
-                continue
-            metadata_path = str(raw_path).replace("\\", "/").strip()
-            sentence = str(raw_sentence)
-            sentence_by_path[metadata_path] = sentence
-            sentence_by_path[Path(metadata_path).name] = sentence
+        paths = sentences = genders = accents = None
 
+    if paths is not None:
+        for index, raw_path in paths.items():
+            if pd.isna(raw_path):
+                continue
+
+            metadata_path = str(raw_path).replace("\\", "/").strip()
+            filename = Path(metadata_path).name
+
+            if sentences is not None:
+                raw_sentence = sentences.loc[index]
+                if not pd.isna(raw_sentence):
+                    sentence = str(raw_sentence)
+                    sentence_by_path[metadata_path] = sentence
+                    sentence_by_path[filename] = sentence
+
+            gender = genders.loc[index] if genders is not None else None
+            accent = accents.loc[index] if accents is not None else None
+
+            gender = (
+                str(gender).strip()
+                if gender is not None and not pd.isna(gender) and str(gender).strip()
+                else "unspecified"
+            )
+            accent = (
+                str(accent).strip()
+                if accent is not None and not pd.isna(accent) and str(accent).strip()
+                else "unspecified"
+            )
+
+            demographics_by_path[metadata_path] = (gender, accent)
+            demographics_by_path[filename] = (gender, accent)
     metrics: list[AudioFileMetrics] = []
     sample_rates: dict[int, int] = {}
     warnings: list[str] = []
+    gender_duration_sec: dict[str, float] = {}
+    accent_duration_sec: dict[str, float] = {}
 
     for file_path in audio_files:
         try:
@@ -363,8 +394,32 @@ def audit_audio_directory(
         except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive for corrupt files
             warnings.append(f"Failed to read {file_path.name}: {exc}")
             continue
+
         metrics.append(item)
         sample_rates[item.sample_rate] = sample_rates.get(item.sample_rate, 0) + 1
+
+        demographics = demographics_by_path.get(
+            relative_path, demographics_by_path.get(file_path.name)
+        )
+
+        if demographics is not None:
+            gender, accent = demographics
+
+            gender_duration_sec[gender] = (
+                gender_duration_sec.get(gender, 0.0) + item.duration_sec
+            )
+            accent_duration_sec[accent] = (
+                accent_duration_sec.get(accent, 0.0) + item.duration_sec
+            )
+    gender_duration_hours = {
+        gender: round(duration / 3600, 6)
+        for gender, duration in gender_duration_sec.items()
+    }
+
+    accent_duration_hours = {
+        accent: round(duration / 3600, 6)
+        for accent, duration in accent_duration_sec.items()
+    }
 
     files_scanned = len(metrics)
     total_duration = round(sum(m.duration_sec for m in metrics), 2)
@@ -414,6 +469,8 @@ def audit_audio_directory(
         file_metrics=metrics,
         warnings=warnings,
         noisy_files=noisy_files,
+        gender_duration_hours=gender_duration_hours,
+        accent_duration_hours=accent_duration_hours,
     )
 
 
@@ -468,6 +525,25 @@ def generate_markdown_report(
                 "",
             ]
         )
+        if audio.gender_duration_hours or audio.accent_duration_hours:
+            lines.extend(
+                [
+                    "### Duration-Weighted Demographic Balance",
+                    "",
+                    "**Audio Hours by Gender:**",
+                    *[
+                        f"- **{gender}:** {hours:.4f} hours"
+                        for gender, hours in audio.gender_duration_hours.items()
+                    ],
+                    "",
+                    "**Audio Hours by Accent:**",
+                    *[
+                        f"- **{accent}:** {hours:.4f} hours"
+                        for accent, hours in audio.accent_duration_hours.items()
+                    ],
+                    "",
+                ]
+            )
 
     all_warnings: list[str] = []
     if meta:
@@ -572,27 +648,36 @@ def _html_escape(value: Any) -> str:
         return "N/A"
     return html.escape(str(value), quote=True)
 
-
-def _html_distribution_table(mapping: dict[Any, int], label: str) -> str:
+def _html_distribution_table(
+    mapping: dict[Any, int | float],
+    label: str,
+    value_label: str = "Clips",
+) -> str:
     """Render a distribution mapping as a small HTML table."""
     if not mapping:
         return '<p class="muted">Not available.</p>'
+
     total = sum(mapping.values()) or 1
     rows = []
+
     for key, value in mapping.items():
         pct = 100.0 * value / total
+        display_value = f"{value:.4f}" if isinstance(value, float) else str(value)
+
         rows.append(
             "<tr>"
             f"<td>{_html_escape(key)}</td>"
-            f'<td class="num">{_html_escape(value)}</td>'
+            f'<td class="num">{_html_escape(display_value)}</td>'
             f'<td class="num">{pct:.1f}%</td>'
             f'<td><span class="bar" style="width:{pct:.1f}%"></span></td>'
             "</tr>"
         )
+
     return (
         '<table class="data">'
         f"<caption>{_html_escape(label)}</caption>"
-        "<thead><tr><th>Value</th><th>Clips</th><th>Share</th><th></th></tr></thead>"
+        f"<thead><tr><th>Value</th><th>{_html_escape(value_label)}</th>"
+        "<th>Share</th><th></th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody>"
         "</table>"
     )
@@ -783,6 +868,29 @@ def generate_html_report(
             )
             + "</tbody></table>"
         )
+        if audio.gender_duration_hours or audio.accent_duration_hours:
+            parts.append("<h3>Duration-Weighted Demographic Balance</h3>")
+
+            if audio.gender_duration_hours:
+                parts.append("<h4>Audio Hours by Gender</h4>")
+                parts.append(
+                    _html_distribution_table(
+                        audio.gender_duration_hours,
+                        "Audio Hours by Gender",
+			value_label = 'Hours'
+                    )
+                )
+
+            if audio.accent_duration_hours:
+                parts.append("<h4>Audio Hours by Accent</h4>")
+                parts.append(
+                    _html_distribution_table(
+                        audio.accent_duration_hours,
+                        "Audio Hours by Accent",
+			value_label = "Hours",
+                    )
+                )
+
         parts.append(_html_file_metrics_table(audio))
     else:
         parts.append('<p class="muted">No audio was scanned for this audit.</p>')
