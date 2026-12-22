@@ -32,6 +32,8 @@ Visualizes the dataset's gender, age, and accent distributions, alongside a meta
 
 Displays audio clip duration and silence-ratio distributions, followed by per-clip audio metrics.
 
+Also includes a **Spectrogram & Frequency-Cutoff Inspector**: pick a scanned clip (or upload a single clip) to view an interactive log-magnitude STFT spectrogram, the estimated high-frequency cutoff, and a warning when energy rolls off well below the Nyquist frequency (for example 8 kHz audio upsampled to 48 kHz). An optional scan lists the cutoff estimate for every listed clip.
+
 <img width="1600" height="765" alt="audiohealth" src="https://github.com/user-attachments/assets/823a24b4-a405-4e2c-a0cb-4d39e5e91615" />
 
 
