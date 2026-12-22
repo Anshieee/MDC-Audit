@@ -165,6 +165,20 @@ def audit_metadata(
     speaker_series = _column_series(df, "client_id")
     if speaker_series is not None:
         unique_speakers = int(speaker_series.nunique(dropna=True))
+    # Flag speaker dominance
+    if speaker_series is not None and total_clips > 0:
+        speaker_counts = speaker_series.dropna().astype(str).value_counts()
+
+        if not speaker_counts.empty:
+            top_speaker = speaker_counts.idxmax()
+            top_count = int(speaker_counts.max())
+            ratio = top_count / total_clips
+
+            if ratio > 0.30:
+                warnings.append(
+                    f"Speaker dominance: '{top_speaker}' accounts for "
+                    f"{ratio:.0%} of all clips."
+                )
 
     key_columns = ["path", "sentence", "gender", "age", "accents", "accent"]
     missing_values = {}
@@ -184,6 +198,10 @@ def audit_metadata(
         word_counts = sentence_series.dropna().astype(str).str.split().str.len()
         if not word_counts.empty:
             avg_sentence_words = round(float(word_counts.mean()), 2)
+    if sentence_series is not None:
+        duplicate_count = int(sentence_series.dropna().astype(str).duplicated().sum())
+        if duplicate_count > 0:
+            warnings.append(f"Duplicate sentences: {duplicate_count} duplicate sentence entries found.")
 
     # Flag obvious demographic imbalances
     if gender_dist and total_clips > 0:

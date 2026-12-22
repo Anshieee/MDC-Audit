@@ -444,3 +444,51 @@ def test_audio_warning_thresholds_are_configurable(tmp_path: Path) -> None:
     assert strict_clip.clipped_files == 0
     assert any(">= 0.90" in warning for warning in custom.warnings)
     assert any(">= 15% silence" in warning for warning in custom.warnings)
+
+
+def test_speaker_dominance_warning() -> None:
+    df = pd.DataFrame(
+        {
+            "client_id": ["speaker1"] * 4 + ["speaker2"] * 6,
+            "sentence": [f"sentence {i}" for i in range(10)],
+        }
+    )
+
+    meta = audit_metadata(df)
+
+    assert any("Speaker dominance" in w for w in meta.warnings)
+
+
+def test_speaker_dominance_boundary_not_flagged() -> None:
+    df = pd.DataFrame(
+    {
+        "client_id": (
+            ["speaker1"] * 3
+            + ["speaker2"] * 3
+            + ["speaker3"] * 2
+            + ["speaker4"] * 2
+        ),
+        "sentence": [f"sentence {i}" for i in range(10)],
+    }
+)
+
+    meta = audit_metadata(df)
+
+    assert not any("Speaker dominance" in w for w in meta.warnings)
+
+
+def test_duplicate_sentences_warning() -> None:
+    df = pd.DataFrame(
+        {
+            "client_id": ["s1", "s2", "s3"],
+            "sentence": [
+                "Hello everyone",
+                "Good morning",
+                "Hello everyone",
+            ],
+        }
+    )
+
+    meta = audit_metadata(df)
+
+    assert any("Duplicate sentences" in w for w in meta.warnings)
