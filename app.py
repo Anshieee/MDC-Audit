@@ -5,8 +5,11 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+import soundfile as sf
 import streamlit as st
 
 from mdc_audit.auditor import (
@@ -204,6 +207,72 @@ with tab_audio:
         st.metric("Noisy Clips (SNR below threshold)", audio_result.noisy_files)
         st.subheader("Per-Clip Audio Metrics")
         st.dataframe(audio_df, use_container_width=True)
+        st.divider()
+        st.subheader("Audio Waveform Visualizer")
+        available_clips = sorted(
+            path
+            for path in audio_dir_path.iterdir()
+            if path.is_file() and path.suffix.lower() in {".wav", ".flac", ".ogg", ".mp3"}
+        ) if audio_dir_path and audio_dir_path.is_dir() else []
+
+
+        if available_clips:
+            selected_clip = st.selectbox(
+                "Select an audio clip",
+                available_clips,
+                format_func=lambda path: path.name,
+                key="audio_waveform_clip_selector",
+            )
+
+            try:
+                audio_data, sample_rate = sf.read(
+                    selected_clip, always_2d=True
+                )
+
+                waveform = audio_data.mean(axis=1)
+
+                time_axis = np.arange(len(waveform)) / sample_rate
+                fig_wave = go.Figure()
+
+                fig_wave.add_trace(
+                    go.Scatter(
+                        x=time_axis,
+                        y=waveform,
+                        mode="lines",
+                        name="Amplitude",
+                    )
+                )
+
+                # Clipping threshold lines
+                fig_wave.add_hline(
+                    y=0.99,
+                    line_dash="dash",
+                    line_color="red",
+                    annotation_text="+0.99",
+                )
+                fig_wave.add_hline(
+                    y=-0.99,
+                    line_dash="dash",
+                    line_color="red",
+                    annotation_text="-0.99",
+                )
+
+                fig_wave.update_layout(
+                    title=f"Waveform: {selected_clip.name}",
+                    xaxis_title="Time (seconds)",
+                    yaxis_title="Amplitude",
+                    yaxis={"range":[-1.05, 1.05]},
+                    template="plotly_white",
+                )
+
+                st.plotly_chart(fig_wave, use_container_width=True)
+
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.error(f"Could not load audio clip: {exc}")
+
+
+        else:
+            st.info("No supported audio files found in the audio directory.")
 
 with tab_report:
     md_report = generate_markdown_report(
