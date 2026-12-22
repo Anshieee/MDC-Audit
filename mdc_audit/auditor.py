@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
+from mdc_audit import spectrum
+
 SUPPORTED_AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".mp3"}
 
 # Column mapping for Mozilla Data Collective Spontaneous Speech metadata.
@@ -167,6 +169,20 @@ def audit_metadata(
     speaker_series = _column_series(df, "client_id")
     if speaker_series is not None:
         unique_speakers = int(speaker_series.nunique(dropna=True))
+    # Flag speaker dominance
+    if speaker_series is not None and total_clips > 0:
+        speaker_counts = speaker_series.dropna().astype(str).value_counts()
+
+        if not speaker_counts.empty:
+            top_speaker = speaker_counts.idxmax()
+            top_count = int(speaker_counts.max())
+            ratio = top_count / total_clips
+
+            if ratio > 0.30:
+                warnings.append(
+                    f"Speaker dominance: '{top_speaker}' accounts for "
+                    f"{ratio:.0%} of all clips."
+                )
 
     key_columns = ["path", "sentence", "gender", "age", "accents", "accent"]
     missing_values = {}
@@ -186,6 +202,10 @@ def audit_metadata(
         word_counts = sentence_series.dropna().astype(str).str.split().str.len()
         if not word_counts.empty:
             avg_sentence_words = round(float(word_counts.mean()), 2)
+    if sentence_series is not None:
+        duplicate_count = int(sentence_series.dropna().astype(str).duplicated().sum())
+        if duplicate_count > 0:
+            warnings.append(f"Duplicate sentences: {duplicate_count} duplicate sentence entries found.")
 
     # Flag obvious demographic imbalances
     if gender_dist and total_clips > 0:
@@ -1035,3 +1055,37 @@ def generate_batch_csv_report(result: BatchAuditResult) -> str:
     for item in result.languages:
         writer.writerow(_batch_row(item))
     return output.getvalue()
+
+
+# --- Spectrogram & frequency-cutoff inspector (Issue #50) ---
+# The implementation lives in mdc_audit.spectrum; it is exposed here through thin
+# wrappers so the helpers can be imported from mdc_audit.auditor as requested.
+
+
+def compute_log_spectrogram(
+    audio: np.ndarray,
+    sample_rate: int,
+    n_fft: int = 2048,
+    hop_length: int | None = None,
+    top_db: float = 80.0,
+) -> spectrum.SpectrogramData:
+    """Compute a log-magnitude STFT spectrogram (dB relative to the peak) with librosa."""
+    return spectrum.compute_log_spectrogram(
+        audio, sample_rate, n_fft=n_fft, hop_length=hop_length, top_db=top_db
+    )
+
+
+def estimate_frequency_cutoff(
+    spectrogram: spectrum.SpectrogramData,
+) -> spectrum.CutoffEstimate:
+    """Estimate a sharp high-frequency rolloff and flag low-bandwidth (upsampled) audio."""
+    return spectrum.estimate_frequency_cutoff(spectrogram)
+
+
+def inspect_audio_clip(
+    file_path: str | Path,
+    max_seconds: float = 30.0,
+    n_fft: int = 2048,
+) -> spectrum.ClipInspection:
+    """Inspect one clip's spectrogram and frequency cutoff; bad files return an error status."""
+    return spectrum.inspect_audio_clip(file_path, max_seconds=max_seconds, n_fft=n_fft)
