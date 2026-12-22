@@ -1,8 +1,8 @@
 """Regression tests for Streamlit flagged-WAV playback selection."""
 
+import wave
 from pathlib import Path
 from types import SimpleNamespace
-import wave
 
 import pytest
 
