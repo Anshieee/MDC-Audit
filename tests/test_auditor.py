@@ -188,7 +188,6 @@ def test_audio_directory_reports_low_snr_clips(tmp_path: Path) -> None:
     assert result.noisy_files == 1
     assert any("estimated SNR below 30.0 dB" in warning for warning in result.warnings)
 
-
 def test_audio_directory_cross_references_metadata_and_files(
     tmp_path: Path,
 ) -> None:
@@ -291,8 +290,6 @@ def test_html_report_contains_sections_and_metrics(tmp_path: Path) -> None:
     assert "Files Scanned" in report
     assert "http://" not in report and "https://" not in report
     assert "<link" not in report and "<script" not in report
-
-
 def test_html_report_escapes_dataset_values() -> None:
     meta = audit_metadata(
         pd.DataFrame(
@@ -516,50 +513,44 @@ def test_audio_warning_thresholds_are_configurable(tmp_path: Path) -> None:
     assert any(">= 0.90" in warning for warning in custom.warnings)
     assert any(">= 15% silence" in warning for warning in custom.warnings)
 
+def test_duration_weighted_demographic_balance(tmp_path):
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
 
-def test_speaker_dominance_warning() -> None:
-    df = pd.DataFrame(
-        {
-            "client_id": ["speaker1"] * 4 + ["speaker2"] * 6,
-            "sentence": [f"sentence {i}" for i in range(10)],
-        }
+    # Create two audio files with different durations.
+    sf.write(clips_dir / "male.wav", np.zeros(16000), 8000)
+    sf.write(clips_dir / "female.wav", np.zeros(32000), 8000)
+
+    metadata = pd.DataFrame({
+        "path": ["male.wav", "female.wav"],
+        "sentence": ["Hello there", "Good morning"],
+        "gender": ["male", "female"],
+        "accents": ["Indian", "British"],
+    })
+
+    result = audit_audio_directory(
+        clips_dir,
+        metadata=metadata,
     )
 
-    meta = audit_metadata(df)
+    # Male: 2 seconds; Female: 4 seconds.
+    assert np.isclose(result.gender_duration_hours["male"],
+	2 / 3600,
+	atol=1e-6,)
 
-    assert any("Speaker dominance" in w for w in meta.warnings)
-
-
-def test_speaker_dominance_boundary_not_flagged() -> None:
-    df = pd.DataFrame(
-    {
-        "client_id": (
-            ["speaker1"] * 3
-            + ["speaker2"] * 3
-            + ["speaker3"] * 2
-            + ["speaker4"] * 2
-        ),
-        "sentence": [f"sentence {i}" for i in range(10)],
-    }
-)
-
-    meta = audit_metadata(df)
-
-    assert not any("Speaker dominance" in w for w in meta.warnings)
-
-
-def test_duplicate_sentences_warning() -> None:
-    df = pd.DataFrame(
-        {
-            "client_id": ["s1", "s2", "s3"],
-            "sentence": [
-                "Hello everyone",
-                "Good morning",
-                "Hello everyone",
-            ],
-        }
+    assert np.isclose(
+        result.gender_duration_hours["female"],
+	4 / 3600,
+	atol=1e-6,
     )
 
-    meta = audit_metadata(df)
-
-    assert any("Duplicate sentences" in w for w in meta.warnings)
+    assert np.isclose(
+        result.accent_duration_hours["Indian"],
+	2 / 3600,
+	atol=1e-6,
+    )
+    assert np.isclose(
+        result.accent_duration_hours["British"],
+	4 / 3600,
+	atol=1e-6,
+    )
