@@ -6,7 +6,10 @@ import csv
 import html
 import io
 import json
+import math
+from collections import Counter
 from dataclasses import asdict, dataclass, field
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +284,10 @@ def _estimate_snr_db(audio: np.ndarray, sample_rate: int) -> float | None:
     return round(float(10.0 * np.log10(signal_power / noise_power)), 2)
 
 
+class _NonFiniteAudioError(ValueError):
+    """A recording contains a non-finite sample in at least one channel."""
+
+
 def audit_audio_file(
     file_path: str | Path,
     clip_threshold: float = 0.99,
@@ -289,10 +296,14 @@ def audit_audio_file(
     slow_speaking_rate_wps: float = 1.0,
     fast_speaking_rate_wps: float = 4.0,
     snr_threshold_db: float = 20.0,
+    *,
+    reject_nonfinite: bool = False,
 ) -> AudioFileMetrics:
     """Compute deterministic audio quality metrics for a single audio file."""
     path = Path(file_path)
     data, sample_rate = sf.read(path, always_2d=True)
+    if reject_nonfinite and not np.isfinite(data).all():
+        raise _NonFiniteAudioError("Non-finite audio samples")
     channels = int(data.shape[1])
     mono = np.mean(data, axis=1).astype(np.float32)
     # DC offset: absolute mean amplitude
@@ -349,6 +360,131 @@ def audit_audio_file(
         speaking_rate_wps=speaking_rate_wps,
         speaking_rate_flag=speaking_rate_flag,
     )
+
+
+@dataclass
+class FilterResult:
+    """Original rows retained and per-reason counts across all excluded rows."""
+
+    metadata: pd.DataFrame
+    total_rows: int
+    exclusion_counts: dict[str, int]
+
+    @property
+    def retained_rows(self) -> int:
+        return len(self.metadata)
+
+    @property
+    def excluded_rows(self) -> int:
+        return self.total_rows - self.retained_rows
+
+
+def _filter_clip(root: Path, raw_path: Any, sentence: str | None) -> AudioFileMetrics | str:
+    """Measure a metadata reference or return the reason it could not be measured."""
+    if not isinstance(raw_path, str) or not raw_path.strip() or "\0" in raw_path:
+        return "invalid_path"
+    relative = raw_path.replace("\\", "/")
+    # Reject absolute, drive-relative, UNC and parent paths on every platform.
+    if relative.startswith("/") or ":" in relative or ".." in relative.split("/"):
+        return "unsafe_path"
+    # Win32 may silently open a different file for names ending in spaces or dots.
+    if root.drive and any(part.endswith((" ", ".")) for part in Path(relative).parts):
+        return "invalid_path"
+    try:
+        path = (root / relative).resolve(strict=True)
+        if not path.is_relative_to(root):
+            return "unsafe_path"
+        if not path.is_file():
+            return "unreadable_audio"
+        return audit_audio_file(path, sentence=sentence, reject_nonfinite=True)
+    except _NonFiniteAudioError:
+        return "nonfinite_audio"
+    except FileNotFoundError:
+        return "missing_audio"
+    except (OSError, RuntimeError, ValueError):
+        return "unreadable_audio"
+
+
+def filter_metadata(
+    metadata: pd.DataFrame,
+    audio_dir: str | Path,
+    *,
+    max_silence: float | None = None,
+    min_snr: float | None = None,
+    exclude_clipped: bool = False,
+    min_wps: float | None = None,
+    max_wps: float | None = None,
+) -> FilterResult:
+    """Filter every referenced clip in input order using inclusive quality bounds.
+
+    Silence is a ratio, SNR is in dB and speech rates are words per second.
+    An unavailable required metric excludes the row. Each failed check counts
+    once per row, so reason counts can sum to more than the excluded row count.
+    """
+    limits = (max_silence, min_snr, min_wps, max_wps)
+    if not isinstance(exclude_clipped, bool):
+        raise TypeError("exclude_clipped must be a boolean")
+    if not exclude_clipped and all(value is None for value in limits):
+        raise ValueError("Enable at least one filtering criterion")
+    for value in limits:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value)
+        ):
+            raise ValueError("Thresholds must be finite numbers")
+    if max_silence is not None and not 0 <= max_silence <= 1:
+        raise ValueError("max_silence must be between 0 and 1")
+    if any(rate is not None and rate < 0 for rate in (min_wps, max_wps)):
+        raise ValueError("Speaking rates must be nonnegative")
+    if min_wps is not None and max_wps is not None and min_wps > max_wps:
+        raise ValueError("min_wps cannot exceed max_wps")
+
+    root = Path(audio_dir).resolve()
+    if not root.is_dir():
+        raise ValueError("Expected an existing audio directory")
+    working = adapt_metadata(metadata)
+    paths = _column_series(working, "path")
+    if paths is None:
+        raise ValueError("Metadata must contain a path or audio_file column")
+    sentences = _column_series(working, "sentence")
+
+    kept: list[int] = []
+    counts: Counter[str] = Counter()
+    for position, raw_path in enumerate(paths):
+        text = sentences.iloc[position] if sentences is not None else None
+        clip = _filter_clip(root, raw_path, str(text) if pd.notna(text) else None)
+        if isinstance(clip, str):
+            counts[clip] += 1
+            continue
+
+        reasons = []
+        if exclude_clipped and clip.is_clipped:
+            reasons.append("clipped")
+        if max_silence is not None:
+            if not math.isfinite(clip.silence_ratio):
+                reasons.append("silence_unavailable")
+            elif clip.silence_ratio > max_silence:
+                reasons.append("high_silence")
+        if min_snr is not None:
+            if clip.snr_db is None or not math.isfinite(clip.snr_db):
+                reasons.append("snr_unavailable")
+            elif clip.snr_db < min_snr:
+                reasons.append("low_snr")
+        if min_wps is not None or max_wps is not None:
+            rate = clip.speaking_rate_wps
+            if rate is None or not math.isfinite(rate):
+                reasons.append("rate_unavailable")
+            elif min_wps is not None and rate < min_wps:
+                reasons.append("slow_speech")
+            elif max_wps is not None and rate > max_wps:
+                reasons.append("fast_speech")
+        if reasons:
+            counts.update(reasons)
+        else:
+            kept.append(position)
+
+    # Positional selection preserves duplicate indices and the original schema.
+    return FilterResult(metadata.iloc[kept].copy(), len(metadata), dict(counts))
+
 
 def audit_audio_directory(
     audio_dir: str | Path,
