@@ -188,7 +188,6 @@ def test_audio_directory_reports_low_snr_clips(tmp_path: Path) -> None:
     assert result.noisy_files == 1
     assert any("estimated SNR below 30.0 dB" in warning for warning in result.warnings)
 
-
 def test_audio_directory_cross_references_metadata_and_files(
     tmp_path: Path,
 ) -> None:
@@ -291,8 +290,6 @@ def test_html_report_contains_sections_and_metrics(tmp_path: Path) -> None:
     assert "Files Scanned" in report
     assert "http://" not in report and "https://" not in report
     assert "<link" not in report and "<script" not in report
-
-
 def test_html_report_escapes_dataset_values() -> None:
     meta = audit_metadata(
         pd.DataFrame(
@@ -537,15 +534,23 @@ def test_duration_weighted_demographic_balance(tmp_path):
     )
 
     # Male: 2 seconds; Female: 4 seconds.
-    assert np.isclose(result.gender_duration_hours["male"],2 / 3600,atol=1e-6,)
+    assert np.isclose(result.gender_duration_hours["male"],
+	2 / 3600,
+	atol=1e-6,)
 
     assert np.isclose(
-        result.gender_duration_hours["female"], 4 / 3600,atol=1e-6,
+        result.gender_duration_hours["female"],
+	4 / 3600,
+	atol=1e-6,
     )
 
     assert np.isclose(
-        result.accent_duration_hours["Indian"], 2 / 3600,atol=1e-6,
+        result.accent_duration_hours["Indian"],
+	2 / 3600,
+	atol=1e-6,
     )
     assert np.isclose(
-        result.accent_duration_hours["British"], 4 / 3600,atol=1e-6,
+        result.accent_duration_hours["British"],
+	4 / 3600,
+	atol=1e-6,
     )
