@@ -554,3 +554,36 @@ def test_duration_weighted_demographic_balance(tmp_path):
 	4 / 3600,
 	atol=1e-6,
     )
+def test_dc_offset_is_calculated_correctly(tmp_path: Path) -> None:
+    sample_rate = 8000
+    waveform = np.full(sample_rate, 0.2, dtype=np.float32)
+    path = tmp_path / "offset.wav"
+    sf.write(path, waveform, sample_rate, subtype="FLOAT")
+
+    metrics = audit_audio_file(path)
+
+    assert metrics.dc_offset == 0.2
+
+
+def test_zero_crossing_rate_is_calculated_correctly(tmp_path: Path) -> None:
+    waveform = np.array(
+        [-0.5, -0.5, 0.5, 0.5, -0.5],
+        dtype=np.float32,
+    )
+    path = tmp_path / "zcr.wav"
+    sf.write(path, waveform, 8000, subtype="FLOAT")
+
+    metrics = audit_audio_file(path)
+
+    # Two sign changes across four adjacent sample pairs.
+    assert metrics.zero_crossing_rate == 0.5
+
+
+def test_audio_directory_warns_about_high_dc_offset(tmp_path: Path) -> None:
+    waveform = np.full(8000, 0.05, dtype=np.float32)
+    sf.write(tmp_path / "offset.wav", waveform, 8000, subtype="FLOAT")
+
+    result = audit_audio_directory(tmp_path)
+
+    assert result.file_metrics[0].dc_offset > 0.01
+    assert any("DC offset" in warning for warning in result.warnings)
