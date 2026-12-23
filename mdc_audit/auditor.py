@@ -74,6 +74,8 @@ class AudioFileMetrics:
     peak_amplitude: float
     is_clipped: bool
     silence_ratio: float
+    dc_offset: float
+    zero_crossing_rate: float
     snr_db: float | None = None
     snr_flag: str | None = None
     sentence_word_count: int | None = None
@@ -293,6 +295,17 @@ def audit_audio_file(
     data, sample_rate = sf.read(path, always_2d=True)
     channels = int(data.shape[1])
     mono = np.mean(data, axis=1).astype(np.float32)
+    # DC offset: absolute mean amplitude
+    dc_offset = (
+        round(float(abs(np.mean(mono))), 6)
+        if len(mono) > 0 else 0.0
+    )
+
+    # Zero Crossing Rate: fraction of adjacent samples with opposite signs
+    zero_crossing_rate = (
+        round(float(np.mean(mono[:-1] * mono[1:] < 0)), 6)
+        if len(mono) > 1 else 0.0
+    )
 
     duration_sec = round(float(len(mono) / sample_rate), 3) if sample_rate > 0 else 0.0
     peak_amplitude = round(float(np.max(np.abs(mono))), 4) if len(mono) > 0 else 0.0
@@ -328,6 +341,8 @@ def audit_audio_file(
         peak_amplitude=peak_amplitude,
         is_clipped=is_clipped,
         silence_ratio=silence_ratio,
+        dc_offset=dc_offset,
+        zero_crossing_rate=zero_crossing_rate,
         snr_db=snr_db,
         snr_flag=snr_flag,
         sentence_word_count=sentence_word_count,
@@ -485,7 +500,12 @@ def audit_audio_directory(
     clipped_files = sum(1 for m in metrics if m.is_clipped)
     high_silence_files = sum(1 for m in metrics if m.silence_ratio >= silence_warn_ratio)
     noisy_files = sum(1 for m in metrics if m.snr_flag == "noisy")
+    dc_offset_files = sum(1 for m in metrics if m.dc_offset > 0.01)
 
+    if dc_offset_files > 0:
+        warnings.append(
+            f"{dc_offset_files} clip(s) have DC offset above 0.01."
+        )
     if len(sample_rates) > 1:
         warnings.append(
             f"Inconsistent sample rates detected: {sorted(sample_rates.keys())}."
