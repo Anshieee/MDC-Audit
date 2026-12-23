@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 import soundfile as sf
 import streamlit as st
 
+from mdc_audit.audio_preview import list_flagged_wav_clips, read_wav_preview
 from mdc_audit.auditor import (
     adapt_metadata,
     audit_audio_directory,
@@ -381,6 +382,25 @@ with tab_audio:
                         text_auto=".4f",
                     )
                     st.plotly_chart(fig_accent, use_container_width=True)
+        st.subheader("Preview Flagged WAV Clips")
+        flagged_clips = list_flagged_wav_clips(
+            audio_dir_path,
+            audio_result.file_metrics,
+            silence_percent / 100,
+        )
+        if flagged_clips:
+            selected_flagged = st.selectbox(
+                "Select a clipped or high-silence WAV clip to play",
+                flagged_clips,
+                format_func=lambda clip: f"{clip.relative_name} ({', '.join(clip.reasons)})",
+                key="flagged_audio_preview",
+            )
+            try:
+                st.audio(read_wav_preview(selected_flagged.path), format="audio/wav")
+            except (OSError, ValueError) as exc:
+                st.warning(f"Unable to play {selected_flagged.relative_name}: {exc}")
+        else:
+            st.info("No playable flagged WAV clips found in the audited audio folder.")
 
         st.divider()
         st.subheader("Audio Waveform Visualizer")
