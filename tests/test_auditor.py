@@ -4,6 +4,7 @@ import csv
 import json
 import os
 from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -208,7 +209,6 @@ def test_audio_directory_cross_references_metadata_and_files(
         8000,
     )
 
-    # Metadata references one existing and one missing file.
     metadata = pd.DataFrame(
         {
             "path": ["clip-1.wav", "missing.wav"],
@@ -225,42 +225,104 @@ def test_audio_directory_cross_references_metadata_and_files(
     assert result.missing_on_disk_clips == 1
     assert result.orphan_audio_files == 1
 
-    assert any(
-        "missing on disk" in warning
-        for warning in result.warnings
-    )
-    assert any(
-        "not referenced in metadata" in warning
-        for warning in result.warnings
-    )
+    assert any("missing on disk" in warning for warning in result.warnings)
+    assert any("not referenced in metadata" in warning for warning in result.warnings)
 
-    # Quality scanning is limited, but cross-referencing covers all files.
     assert result.files_scanned == 1
-    # Verify Markdown report.
-    markdown = generate_markdown_report(
-        "Cross-reference test",
-        audio=result,
-    )
+
+    markdown = generate_markdown_report("Cross-reference test", audio=result)
     assert "**Missing-on-Disk Clips:** 1" in markdown
     assert "**Orphan Audio Files:** 1" in markdown
 
-    # Verify JSON report.
     json_report = json.loads(
-        generate_json_report(
-            "Cross-reference test",
-            audio=result,
-        )
+        generate_json_report("Cross-reference test", audio=result)
     )
     assert json_report["audio"]["missing_on_disk_clips"] == 1
     assert json_report["audio"]["orphan_audio_files"] == 1
 
-    # Verify HTML report.
-    html_report = generate_html_report(
-        "Cross-reference test",
-        audio=result,
-    )
+    html_report = generate_html_report("Cross-reference test", audio=result)
     assert "Missing-on-Disk Clips" in html_report
     assert "Orphan Audio Files" in html_report
+
+
+@pytest.mark.parametrize(
+    ("audio_dir_name", "metadata_path"),
+    [
+        ("clips", "a.wav"),
+        ("dataset", "a.wav"),
+        ("clips", "clips/a.wav"),
+        ("clips", "./a.wav"),
+    ],
+)
+def test_audio_directory_matches_equivalent_metadata_paths(
+    tmp_path: Path,
+    audio_dir_name: str,
+    metadata_path: str,
+) -> None:
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+
+    sf.write(
+        clips_dir / "a.wav",
+        np.zeros(8000, dtype=np.float32),
+        8000,
+    )
+
+    audio_dir = tmp_path if audio_dir_name == "dataset" else clips_dir
+
+    metadata = pd.DataFrame({
+        "path": [metadata_path],
+        "sentence": ["hello world"],
+    })
+
+    result = audit_audio_directory(audio_dir, metadata=metadata)
+
+    assert result.missing_on_disk_clips == 0
+    assert result.orphan_audio_files == 0
+    assert result.files_scanned == 1
+    assert result.file_metrics[0].speaking_rate_wps == 2.0
+
+
+def test_audio_directory_reports_ambiguous_filename_matches(
+    tmp_path: Path,
+) -> None:
+    audio_dir = tmp_path / "clips"
+
+    for folder_name in ["first", "second"]:
+        folder = audio_dir / folder_name
+        folder.mkdir(parents=True)
+
+        sf.write(
+            folder / "a.wav",
+            np.zeros(8000, dtype=np.float32),
+            8000,
+        )
+
+    metadata = pd.DataFrame({
+        "path": ["a.wav"],
+        "sentence": ["hello world"],
+        "gender": ["female"],
+        "accents": ["north"],
+    })
+
+    result = audit_audio_directory(audio_dir, metadata=metadata)
+
+    assert result.missing_on_disk_clips == 0
+    assert result.orphan_audio_files == 0
+
+    assert any(
+        "multiple audio files" in warning.lower()
+        for warning in result.warnings
+    )
+
+    assert all(
+        metric.speaking_rate_wps is None
+        for metric in result.file_metrics
+    )
+
+    assert result.gender_duration_hours == {}
+    assert result.accent_duration_hours == {}
+
 
 def test_html_report_contains_sections_and_metrics(tmp_path: Path) -> None:
     _, clips_dir = create_sample_dataset(tmp_path, num_clips=6)
@@ -406,7 +468,7 @@ def test_spontaneous_speech_adapter_maps_actual_schema(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("alias", ["text", "transcription"])
-def test_hugging_face_preserves_fields_and_index(alias):
+def test_hugging_face_preserves_fields_and_index(alias: Literal['text', 'transcription']):
     frame = pd.DataFrame(
         {
             "file_name": [" unit/café.wav ", None, " unit/café.wav "],
@@ -440,7 +502,7 @@ def test_hugging_face_preserves_fields_and_index(alias):
          "common_voice", None, None),
     ],
 )
-def test_hugging_face_precedence(extra, schema, path, sentence):
+def test_hugging_face_precedence(extra: dict[str, str] | dict[str, None | str], schema: Literal['hugging_face', 'spontaneous_speech', 'common_voice'], path: Literal['hf.wav', 'cv.wav', 'ss.wav'] | None, sentence: Literal['spoken', 'caption', 'legacy'] | None):
     frame = pd.DataFrame([{"file_name": "hf.wav", "text": "caption", **extra}])
     assert detect_metadata_schema(frame) == schema
     result = adapt_metadata(frame)
@@ -459,13 +521,13 @@ def test_hugging_face_precedence(extra, schema, path, sentence):
         {"file_name": b"audio", "text": "caption"},
     ],
 )
-def test_hugging_face_incomplete_or_unsupported(fields):
+def test_hugging_face_incomplete_or_unsupported(fields: dict[str, str] | dict[str, dict[str, str | bytes] | str] | dict[str, dict[str, str] | str] | dict[str, bytes | str]):
     frame = pd.DataFrame([fields])
     assert detect_metadata_schema(frame) == "unknown"
     pd.testing.assert_frame_equal(adapt_metadata(frame), frame)
 
 
-def test_hugging_face_audit_and_audio_join(tmp_path):
+def test_hugging_face_audit_and_audio_join(tmp_path: Path):
     folder = tmp_path / "unit"
     folder.mkdir()
     sf.write(folder / "café.wav", np.zeros(16000), 8000)
@@ -488,7 +550,7 @@ def test_hugging_face_audit_and_audio_join(tmp_path):
 
 
 @pytest.mark.parametrize("alias", ["text", "transcription"])
-def test_ingestion_csv_literals(tmp_path, alias):
+def test_ingestion_csv_literals(tmp_path: Path, alias: Literal['text', 'transcription']):
     source = tmp_path / "metadata.csv"
     header = ["file_name", alias, "id", "score", "tag", "note", "other", "blank"]
     row = [" unit/café.wav ", 'first, "two"\nnext', "001", "1.2300", "NA", "NULL", "NaN", ""]
@@ -509,7 +571,7 @@ def test_ingestion_csv_literals(tmp_path, alias):
     "file_name,text\na", "file_name,text\na,b,c", "file_name,text\na,b\n\n",
     "file_name,text\na,b\x00c", 'file_name,text\na,"unfinished',
 ])
-def test_ingestion_csv_malformed(tmp_path, contents):
+def test_ingestion_csv_malformed(tmp_path: Path, contents: Literal['file_name,text,text\na,b,c', 'file_name,text,\na,b,c', 'file_name,text\na', 'file_name,text\na,b,c', 'file_name,text\na,b\n\n', 'file_name,text\na,b\x00c', 'file_name,text\na,"unfinished']):
     source = tmp_path / "metadata.csv"
     source.write_text(contents, encoding="utf8")
     with pytest.raises(ValueError, match="CSV"):
@@ -520,7 +582,7 @@ def test_ingestion_csv_malformed(tmp_path, contents):
     ("csv", "id,text"), ("csv", "path,sentence"), ("csv", "audio_file,transcription"),
     ("tsv", "path,sentence"),
 ])
-def test_ingestion_legacy_inference(tmp_path, suffix, columns):
+def test_ingestion_legacy_inference(tmp_path: Path, suffix: Literal['csv', 'tsv'], columns: Literal['id,text', 'path,sentence', 'audio_file,transcription']):
     source = tmp_path / f"legacy.{suffix}"
     sep = "\t" if suffix == "tsv" else ","
     source.write_text((columns + "\n001,NA").replace(",", sep), encoding="utf8")
@@ -531,7 +593,7 @@ def test_ingestion_legacy_inference(tmp_path, suffix, columns):
 @pytest.mark.parametrize("audio, transcript", [
     ("file_name", "text"), ("file_name", "transcription"), ("path", "sentence"),
 ])
-def test_ingestion_parquet_roundtrip(tmp_path, audio, transcript):
+def test_ingestion_parquet_roundtrip(tmp_path: Path, audio: Literal['file_name', 'path'], transcript: Literal['text', 'transcription', 'sentence']):
     source = tmp_path / "metadata.parquet"
     data = pd.DataFrame({
         audio: [" unit/café.wav ", None], transcript: ["NA", None],
@@ -558,14 +620,14 @@ def test_ingestion_parquet_roundtrip(tmp_path, audio, transcript):
     {"file_name": ["a.wav"], "text": [b"audio"]},
     {"unknown": []},
 ])
-def test_ingestion_parquet_unsupported(tmp_path, fields):
+def test_ingestion_parquet_unsupported(tmp_path: Path, fields: dict[str, list[dict[str, Any]] | list[str]] | dict[str, list[bytes] | list[str]] | dict[str, list[dict[str, str]] | list[str]] | dict[str, list[None] | list[str] | list[bytes]] | dict[str, list[Any]]):
     source = tmp_path / "data.parquet"
     pd.DataFrame(fields).to_parquet(source, engine="pyarrow")
     with pytest.raises(ValueError, match="file_name"):
         load_metadata_tsv(source)
 
 
-def test_ingestion_parquet_nullable_demographics(tmp_path):
+def test_ingestion_parquet_nullable_demographics(tmp_path: Path):
     source = tmp_path / "metadata.parquet"
     data = pd.DataFrame({
         "file_name": ["a.wav", "b.wav"], "text": ["hello", None],
@@ -577,14 +639,14 @@ def test_ingestion_parquet_nullable_demographics(tmp_path):
     assert pd.api.types.is_integer_dtype(loaded.age) and pd.isna(loaded.age.iloc[1])
 
 
-def test_ingestion_csv_zero_rows(tmp_path):
+def test_ingestion_csv_zero_rows(tmp_path: Path):
     source = tmp_path / "metadata.csv"
     source.write_text("file_name,text,id\n", encoding="utf8")
     frame = load_metadata_tsv(source)
     assert frame.empty and list(frame) == ["file_name", "text", "id", "path", "sentence"]
 
 
-def test_ingestion_parquet_native_nullable_id(tmp_path):
+def test_ingestion_parquet_native_nullable_id(tmp_path: Path):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -601,7 +663,7 @@ def test_ingestion_parquet_native_nullable_id(tmp_path):
 
 
 @pytest.mark.parametrize("parquet", [False, True])
-def test_compat_duplicate_index(tmp_path, parquet):
+def test_compat_duplicate_index(tmp_path: Path, parquet: bool):
     for name, seconds in [("first.wav", 1), ("second.wav", 2)]:
         sf.write(tmp_path / name, np.zeros(8000 * seconds), 8000)
     frame = pd.DataFrame(
@@ -627,7 +689,7 @@ def test_compat_duplicate_index(tmp_path, parquet):
     assert result.missing_on_disk_clips == result.orphan_audio_files == 0
 
 
-def test_compat_nested_whitespace_and_nulls(tmp_path):
+def test_compat_nested_whitespace_and_nulls(tmp_path: Path):
     folder = tmp_path / " café"
     folder.mkdir()
     name = "lesson.wav" if os.name == "nt" else "lesson.wav "
@@ -648,7 +710,7 @@ def test_compat_nested_whitespace_and_nulls(tmp_path):
 
 
 @pytest.mark.parametrize("prefix", ["\n", "\ufeff\r\n\r\n", " \t\n\n"])
-def test_compat_leading_blank_csv(tmp_path, prefix):
+def test_compat_leading_blank_csv(tmp_path: Path, prefix: Literal['\n', '\ufeff\r\n\r\n', ' \t\n\n']):
     source = tmp_path / "metadata.csv"
     source.write_bytes(
         (prefix + 'file_name,text,id,a,b,c\n ok.wav," first,\nsecond ",001,NA,NULL,NaN\n').encode()
@@ -663,7 +725,7 @@ def test_compat_leading_blank_csv(tmp_path, prefix):
     "file_name,text,text\na,b,c", "file_name,text\na", "file_name,text\n\n",
     'file_name,text\na,"unfinished', "file_name,,text\na,b,c",
 ])
-def test_compat_malformed_after_blanks(tmp_path, body):
+def test_compat_malformed_after_blanks(tmp_path: Path, body: Literal['file_name,text,text\na,b,c', 'file_name,text\na', 'file_name,text\n\n', 'file_name,text\na,"unfinished', 'file_name,,text\na,b,c']):
     source = tmp_path / "metadata.csv"
     source.write_bytes(("\n\n" + body).encode())
     with pytest.raises(ValueError, match="CSV"):
@@ -781,7 +843,7 @@ def test_audio_warning_thresholds_are_configurable(tmp_path: Path) -> None:
     assert any(">= 0.90" in warning for warning in custom.warnings)
     assert any(">= 15% silence" in warning for warning in custom.warnings)
 
-def test_duration_weighted_demographic_balance(tmp_path):
+def test_duration_weighted_demographic_balance(tmp_path: Path):
     clips_dir = tmp_path / "clips"
     clips_dir.mkdir()
 
@@ -858,7 +920,7 @@ def test_audio_directory_warns_about_high_dc_offset(tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def filter_frame(tmp_path):
+def filter_frame(tmp_path: Path):
     # One second, two words, half silent. The separate steady clip has zero dB SNR.
     sf.write(tmp_path / "half.wav", np.r_[np.zeros(4000), np.ones(4000)], 8000)
     sf.write(tmp_path / "steady.wav", np.full(8000, 0.25), 8000)
@@ -883,7 +945,7 @@ def filter_frame(tmp_path):
         ),
     ],
 )
-def test_filter_criteria(tmp_path, filter_frame, criteria, kept, counts):
+def test_filter_criteria(tmp_path: Path, filter_frame: pd.DataFrame, criteria, kept, counts):
     result = auditor.filter_metadata(filter_frame, tmp_path, **criteria)
     pd.testing.assert_frame_equal(result.metadata, filter_frame.iloc[kept])
     assert (result.total_rows, result.retained_rows, result.excluded_rows) == (
@@ -910,12 +972,12 @@ def test_filter_criteria(tmp_path, filter_frame, criteria, kept, counts):
         {"max_silence": float("nan")},
     ],
 )
-def test_filter_invalid_thresholds(tmp_path, criteria):
+def test_filter_invalid_thresholds(tmp_path: Path, criteria: dict[str, bool] | dict[str, float] | dict[str, int]):
     with pytest.raises(ValueError):
         auditor.filter_metadata(pd.DataFrame(columns=["path"]), tmp_path, **criteria)
 
 
-def test_filter_unavailable_rate(tmp_path, filter_frame):
+def test_filter_unavailable_rate(tmp_path: Path, filter_frame: pd.DataFrame):
     sf.write(tmp_path / "empty.wav", np.array([], dtype=float), 8000)
     df = pd.DataFrame({"path": ["steady.wav", "empty.wav"], "sentence": [pd.NA, "hello"]})
     result = auditor.filter_metadata(df, tmp_path, min_wps=0, max_wps=4)
@@ -925,7 +987,7 @@ def test_filter_unavailable_rate(tmp_path, filter_frame):
     assert auditor.filter_metadata(df[["path"]], tmp_path, max_wps=1).excluded_rows == 2
 
 
-def test_filter_preserves_original_rows_and_relative_paths(tmp_path):
+def test_filter_preserves_original_rows_and_relative_paths(tmp_path: Path):
     for folder, level in [("a", 0.1), ("b", 1.0)]:
         (tmp_path / folder).mkdir()
         sf.write(tmp_path / folder / "same.wav", np.full(8000, level), 8000)
@@ -945,7 +1007,7 @@ def test_filter_preserves_original_rows_and_relative_paths(tmp_path):
     pd.testing.assert_frame_equal(df, original)
 
 
-def test_filter_covers_every_reference(tmp_path, monkeypatch):
+def test_filter_covers_every_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     paths = [f"{i}.wav" for i in range(201)]
     for name in paths:
         (tmp_path / name).touch()
@@ -966,7 +1028,7 @@ def test_filter_covers_every_reference(tmp_path, monkeypatch):
     assert measured == paths
 
 
-def test_filter_invalid_recordings(tmp_path, monkeypatch):
+def test_filter_invalid_recordings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "clips"
     root.mkdir()
     outside = tmp_path / "outside.wav"
@@ -1006,7 +1068,7 @@ def test_filter_invalid_recordings(tmp_path, monkeypatch):
     }
 
 
-def test_filter_rejects_escaping_symlink(tmp_path):
+def test_filter_rejects_escaping_symlink(tmp_path: Path):
     root = tmp_path / "clips"
     root.mkdir()
     outside = tmp_path / "outside.wav"
@@ -1019,7 +1081,7 @@ def test_filter_rejects_escaping_symlink(tmp_path):
     assert result.exclusion_counts == {"unsafe_path": 1}
 
 
-def test_filter_empty_and_invalid_inputs(tmp_path):
+def test_filter_empty_and_invalid_inputs(tmp_path: Path):
     df = pd.DataFrame(columns=["path", "sentence"])
     with pytest.raises(TypeError, match="boolean"):
         auditor.filter_metadata(df, tmp_path, exclude_clipped="false")
@@ -1031,7 +1093,7 @@ def test_filter_empty_and_invalid_inputs(tmp_path):
         auditor.filter_metadata(df, tmp_path / "missing", max_silence=1)
 
 
-def test_filter_checks_resolved_path_before_reading(tmp_path, monkeypatch):
+def test_filter_checks_resolved_path_before_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "clips"
     root.mkdir()
     link = root / "link.wav"
@@ -1048,7 +1110,7 @@ def test_filter_checks_resolved_path_before_reading(tmp_path, monkeypatch):
     assert auditor.filter_metadata(df, root, max_silence=1).exclusion_counts == {"unsafe_path": 1}
 
 
-def test_filter_trailing_space(tmp_path):
+def test_filter_trailing_space(tmp_path: Path):
     sf.write(tmp_path / "ok.wav", np.full(100, 0.25), 8000)
     if os.name != "nt":
                sf.write(tmp_path / "ok.wav ", np.ones(100), 8000, format="WAV")
@@ -1064,7 +1126,7 @@ def test_filter_trailing_space(tmp_path):
     "criteria",
     [{"exclude_clipped": True}, {"max_silence": 1}, {"exclude_clipped": True, "max_silence": 1}],
 )
-def test_filter_nonfinite_samples(tmp_path, value, criteria, monkeypatch):
+def test_filter_nonfinite_samples(tmp_path: Path, value: float, criteria: dict[str, bool] | dict[str, int] | dict[str, bool | int], monkeypatch: pytest.MonkeyPatch):
     audio = np.zeros((800, 2))
     audio[1, 1] = value
     sf.write(tmp_path / "bad.wav", audio, 8000, subtype="FLOAT")
@@ -1085,7 +1147,7 @@ def test_filter_nonfinite_samples(tmp_path, value, criteria, monkeypatch):
     assert result.metadata["path"].tolist() == ["good.wav"]
 
 
-def test_filter_nonfinite_required_metrics(tmp_path, monkeypatch):
+def test_filter_nonfinite_required_metrics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (tmp_path / "clip.wav").touch()
     metric = auditor.AudioFileMetrics(
         "clip.wav",
@@ -1112,7 +1174,7 @@ def test_filter_nonfinite_required_metrics(tmp_path, monkeypatch):
     assert auditor.filter_metadata(df, tmp_path, exclude_clipped=True).retained_rows == 1
 
 
-def test_filter_nonfinite_guard_is_opt_in_for_existing_audits(tmp_path):
+def test_filter_nonfinite_guard_is_opt_in_for_existing_audits(tmp_path: Path):
     path = tmp_path / "invalid.wav"
     sf.write(path, np.full(800, np.nan), 8000, subtype="FLOAT")
     assert np.isnan(audit_audio_file(path).peak_amplitude)
