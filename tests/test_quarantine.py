@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 from pathlib import Path
 
 import numpy as np
@@ -155,9 +156,11 @@ def test_cli_quarantine_out_requires_audio_dir(tmp_path):
             "--quarantine-out",
             str(tmp_path / "quarantine.csv"),
         ],
+        env={"NO_COLOR": "1", "TERM": "dumb"},
     )
     assert res.exit_code != 0
-    assert "--audio-dir" in res.output
+    clean_output = re.sub(r"\x1b\[[0-9;]*m", "", res.output)
+    assert "--audio-dir" in clean_output
 
 
 def test_app_exposes_quarantine_csv_download():
