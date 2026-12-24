@@ -65,7 +65,7 @@ def doctor() -> None:
 def run(
     metadata: Annotated[
         Path | None,
-        typer.Option("--metadata", "-m", help="Path to Common Voice / MDC metadata TSV or CSV."),
+        typer.Option("--metadata", "-m", help="Local TSV, CSV or flat Parquet speech metadata."),
     ] = None,
     audio_dir: Annotated[
         Path | None,
@@ -151,7 +151,11 @@ def run(
             "Choose one of: markdown, json, csv, html.", param_hint="--format"
         )
 
-    metadata_df = load_metadata_tsv(metadata) if metadata else None
+    try:
+        metadata_df = load_metadata_tsv(metadata) if metadata else None
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Cannot load metadata: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     meta_result = audit_metadata(metadata_df) if metadata_df is not None else None
 
     audio_result = (

@@ -2,12 +2,14 @@
 
 import csv
 import errno
+import json
 import os
 import subprocess
 import sys
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 import soundfile as sf
 from typer.testing import CliRunner
@@ -16,6 +18,76 @@ from mdc_audit import __version__, cli
 
 runner = CliRunner()
 REQUIRED_IMPORTS = ["pandas", "numpy", "soundfile", "librosa", "plotly", "streamlit"]
+
+
+@pytest.mark.parametrize("suffix", ["csv", "parquet"])
+def test_ingestion_run_report(tmp_path, suffix):
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    audio = clips / "café one.wav"
+    sf.write(audio, np.zeros(16000), 8000)
+    source = tmp_path / f"metadata.{suffix}"
+    report = tmp_path / "audit.json"
+    frame = pd.DataFrame({"file_name": [audio.name, "missing.wav"], "text": ["NA", "a b c"]})
+    if suffix == "csv":
+        frame.to_csv(source, index=False)
+    else:
+        frame.to_parquet(source, engine="pyarrow", index=False)
+    before = source.read_bytes(), audio.read_bytes()
+    result = runner.invoke(cli.app, ["run", "-m", str(source), "-a", str(clips), "-o", str(report)])
+    assert result.exit_code == 0, result.output
+    data = json.loads(report.read_text(encoding="utf8"))
+    assert data["metadata"]["avg_sentence_words"] == 2
+    assert data["audio"]["missing_on_disk_clips"] == 1
+    assert data["audio"]["orphan_audio_files"] == 0
+    assert data["audio"]["file_metrics"][0]["speaking_rate_wps"] == 0.5
+    assert (source.read_bytes(), audio.read_bytes()) == before
+
+
+@pytest.mark.parametrize("case, message", [
+    ("engine", "pip install pyarrow"), ("corrupt", "Parquet"), ("embedded", "file_name"),
+    ("csv", "CSV"),
+])
+def test_ingestion_run_error(tmp_path, monkeypatch, case, message):
+    source = tmp_path / ("bad.csv" if case == "csv" else "bad.parquet")
+    report = tmp_path / "audit.json"
+    if case == "embedded":
+        pd.DataFrame({"audio": [b"abc"]}).to_parquet(source, engine="pyarrow")
+    else:
+        source.write_bytes(b"file_name,text\nbroken")
+    if case == "engine":
+        def missing(*args, **kwargs):
+            raise ImportError("engine unavailable")
+
+        monkeypatch.setattr(pd, "read_parquet", missing)
+    result = runner.invoke(cli.app, ["run", "-m", str(source), "-o", str(report)])
+    assert result.exit_code == 1 and message in result.output
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("suffix", ["csv", "parquet"])
+def test_compat_exact_audio_names(tmp_path, suffix):
+    names = ["ok.wav", " ok.wav"]
+    for name in names:
+        sf.write(tmp_path / name, np.zeros(8000), 8000)
+    frame = pd.DataFrame({
+        "file_name": names, "text": ["one", "one two three"],
+        "gender": ["female", "male"], "accents": ["north", "south"],
+    })
+    source = tmp_path / f"metadata.{suffix}"
+    if suffix == "csv":
+        frame.to_csv(source, index=False)
+    else:
+        frame.to_parquet(source, engine="pyarrow", index=False)
+    args = ["run", "-m", str(source), "-a", str(tmp_path), "--format", "json"]
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    audio = json.loads(result.stdout)["audio"]
+    rates = {m["filename"]: m["speaking_rate_wps"] for m in audio["file_metrics"]}
+    assert rates == {"ok.wav": 1.0, " ok.wav": 3.0}
+    assert audio["missing_on_disk_clips"] == audio["orphan_audio_files"] == 0
+    assert audio["gender_duration_hours"] == {"female": 0.000278, "male": 0.000278}
+    assert audio["accent_duration_hours"] == {"north": 0.000278, "south": 0.000278}
 
 
 def test_version_only_prints_package_version(monkeypatch):

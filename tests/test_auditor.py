@@ -405,6 +405,271 @@ def test_spontaneous_speech_adapter_maps_actual_schema(tmp_path: Path) -> None:
     assert all(metric.speaking_rate_wps is not None for metric in audio.file_metrics)
 
 
+@pytest.mark.parametrize("alias", ["text", "transcription"])
+def test_hugging_face_preserves_fields_and_index(alias):
+    frame = pd.DataFrame(
+        {
+            "file_name": [" unit/café.wav ", None, " unit/café.wav "],
+            alias: ["NA", pd.NA, "NA"],
+            "speaker": ["001", "null", "001"],
+            "audio": [{"bytes": b"data"}, None, {"bytes": b"data"}],
+        },
+        index=[9, 1, 9],
+        dtype=object,
+    )
+    original = frame.copy()
+    assert detect_metadata_schema(frame) == "hugging_face"
+    result = adapt_metadata(frame)
+    expected = original.assign(path=original["file_name"], sentence=original[alias])
+    pd.testing.assert_frame_equal(result, expected)
+    pd.testing.assert_frame_equal(frame, original)
+    pd.testing.assert_frame_equal(adapt_metadata(result), result)
+    assert result.columns.is_unique
+
+
+@pytest.mark.parametrize(
+    "extra, schema, path, sentence",
+    [
+        ({"transcription": "spoken"}, "hugging_face", "hf.wav", "spoken"),
+        ({"path": "cv.wav"}, "hugging_face", "cv.wav", "caption"),
+        ({"sentence": "legacy"}, "hugging_face", "hf.wav", "legacy"),
+        ({"audio_file": "ss.wav"}, "hugging_face", "ss.wav", "caption"),
+        ({"audio_file": "ss.wav", "transcription": "spoken"},
+         "spontaneous_speech", "ss.wav", "spoken"),
+        ({"path": None, "sentence": None, "audio_file": "ss.wav", "transcription": "spoken"},
+         "common_voice", None, None),
+    ],
+)
+def test_hugging_face_precedence(extra, schema, path, sentence):
+    frame = pd.DataFrame([{"file_name": "hf.wav", "text": "caption", **extra}])
+    assert detect_metadata_schema(frame) == schema
+    result = adapt_metadata(frame)
+    assert result["path"].tolist() == [path]
+    assert result["sentence"].tolist() == [sentence]
+    assert result.columns.is_unique
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"text": "caption"},
+        {"file_name": "clip.wav"},
+        {"audio": {"path": "clip.wav", "bytes": b"data"}, "text": "caption"},
+        {"file_name": {"path": "clip.wav"}, "text": "caption"},
+        {"file_name": b"audio", "text": "caption"},
+    ],
+)
+def test_hugging_face_incomplete_or_unsupported(fields):
+    frame = pd.DataFrame([fields])
+    assert detect_metadata_schema(frame) == "unknown"
+    pd.testing.assert_frame_equal(adapt_metadata(frame), frame)
+
+
+def test_hugging_face_audit_and_audio_join(tmp_path):
+    folder = tmp_path / "unit"
+    folder.mkdir()
+    sf.write(folder / "café.wav", np.zeros(16000), 8000)
+    frame = pd.DataFrame(
+        {
+            "file_name": ["unit/café.wav", "missing.wav"],
+            "text": ["ignored", "ignored"],
+            "transcription": ["one two three four", None],
+            "client_id": ["001", "002"],
+        }
+    )
+    meta = audit_metadata(frame)
+    assert meta.total_clips == meta.unique_speakers == 2
+    assert meta.missing_values["sentence"] == 1
+    assert meta.avg_sentence_words == 4
+    audio = audit_audio_directory(tmp_path, metadata=frame)
+    assert audio.missing_on_disk_clips == 1
+    assert audio.orphan_audio_files == 0
+    assert audio.file_metrics[0].speaking_rate_wps == 2.0
+
+
+@pytest.mark.parametrize("alias", ["text", "transcription"])
+def test_ingestion_csv_literals(tmp_path, alias):
+    source = tmp_path / "metadata.csv"
+    header = ["file_name", alias, "id", "score", "tag", "note", "other", "blank"]
+    row = [" unit/café.wav ", 'first, "two"\nnext', "001", "1.2300", "NA", "NULL", "NaN", ""]
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream).writerows([header, row, row, [""] * len(header)])
+    original = source.read_bytes()
+    frame = load_metadata_tsv(source)
+    assert list(frame) == [*header, "path", "sentence"]
+    assert frame.iloc[0, :7].tolist() == row[:7]
+    assert frame.iloc[0].equals(frame.iloc[1])
+    assert frame.path.iloc[0] == row[0] and frame.sentence.iloc[0] == row[1]
+    assert pd.isna(frame.blank.iloc[0]) and frame.iloc[2].isna().all()
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("contents", [
+    "file_name,text,text\na,b,c", "file_name,text,\na,b,c",
+    "file_name,text\na", "file_name,text\na,b,c", "file_name,text\na,b\n\n",
+    "file_name,text\na,b\x00c", 'file_name,text\na,"unfinished',
+])
+def test_ingestion_csv_malformed(tmp_path, contents):
+    source = tmp_path / "metadata.csv"
+    source.write_text(contents, encoding="utf8")
+    with pytest.raises(ValueError, match="CSV"):
+        load_metadata_tsv(source)
+
+
+@pytest.mark.parametrize("suffix, columns", [
+    ("csv", "id,text"), ("csv", "path,sentence"), ("csv", "audio_file,transcription"),
+    ("tsv", "path,sentence"),
+])
+def test_ingestion_legacy_inference(tmp_path, suffix, columns):
+    source = tmp_path / f"legacy.{suffix}"
+    sep = "\t" if suffix == "tsv" else ","
+    source.write_text((columns + "\n001,NA").replace(",", sep), encoding="utf8")
+    expected = adapt_metadata(pd.read_csv(source, sep=sep, low_memory=False))
+    pd.testing.assert_frame_equal(load_metadata_tsv(source), expected)
+
+
+@pytest.mark.parametrize("audio, transcript", [
+    ("file_name", "text"), ("file_name", "transcription"), ("path", "sentence"),
+])
+def test_ingestion_parquet_roundtrip(tmp_path, audio, transcript):
+    source = tmp_path / "metadata.parquet"
+    data = pd.DataFrame({
+        audio: [" unit/café.wav ", None], transcript: ["NA", None],
+        "number": pd.array([7, None], dtype="Int64"), "score": [1.25, 0.5],
+        "extra": [{"speaker": "001"}, None],
+    })
+    for frame in (data, data.iloc[:0]):
+        frame.to_parquet(source, engine="pyarrow", index=False)
+        original = source.read_bytes()
+        actual = load_metadata_tsv(source)
+        expected = adapt_metadata(frame.reset_index(drop=True))
+        pd.testing.assert_frame_equal(actual, expected, check_dtype=False)
+        assert pd.api.types.is_integer_dtype(actual.number)
+        assert pd.api.types.is_float_dtype(actual.score)
+        assert actual.isna().equals(expected.isna())
+        assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("fields", [
+    {"audio": [{"bytes": b"data", "path": "a.wav"}], "text": ["x"]},
+    {"file_name": [b"bytes"], "text": ["x"]},
+    {"path": [{"path": "a.wav"}], "sentence": ["x"]},
+    {"file_name": [None], "text": ["x"], "audio": [b"bytes"]},
+    {"file_name": ["a.wav"], "text": [b"audio"]},
+    {"unknown": []},
+])
+def test_ingestion_parquet_unsupported(tmp_path, fields):
+    source = tmp_path / "data.parquet"
+    pd.DataFrame(fields).to_parquet(source, engine="pyarrow")
+    with pytest.raises(ValueError, match="file_name"):
+        load_metadata_tsv(source)
+
+
+def test_ingestion_parquet_nullable_demographics(tmp_path):
+    source = tmp_path / "metadata.parquet"
+    data = pd.DataFrame({
+        "file_name": ["a.wav", "b.wav"], "text": ["hello", None],
+        "age": pd.array([22, None], dtype="Int64"),
+    })
+    data.to_parquet(source, engine="pyarrow", index=False)
+    loaded = load_metadata_tsv(source)
+    assert audit_metadata(loaded).age_distribution == {"22": 1, "unspecified": 1}
+    assert pd.api.types.is_integer_dtype(loaded.age) and pd.isna(loaded.age.iloc[1])
+
+
+def test_ingestion_csv_zero_rows(tmp_path):
+    source = tmp_path / "metadata.csv"
+    source.write_text("file_name,text,id\n", encoding="utf8")
+    frame = load_metadata_tsv(source)
+    assert frame.empty and list(frame) == ["file_name", "text", "id", "path", "sentence"]
+
+
+def test_ingestion_parquet_native_nullable_id(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    source = tmp_path / "native.parquet"
+    table = pa.table({
+        "file_name": ["a.wav", "b.wav"], "text": ["a", None],
+        "id": [2**53 + 1, None],
+    })
+    pq.write_table(table, source)
+    frame = load_metadata_tsv(source)
+    assert pd.api.types.is_integer_dtype(frame.id)
+    assert int(frame.id.iloc[0]) == 2**53 + 1
+    assert pd.isna(frame.id.iloc[1])
+
+
+@pytest.mark.parametrize("parquet", [False, True])
+def test_compat_duplicate_index(tmp_path, parquet):
+    for name, seconds in [("first.wav", 1), ("second.wav", 2)]:
+        sf.write(tmp_path / name, np.zeros(8000 * seconds), 8000)
+    frame = pd.DataFrame(
+        {
+            "file_name": ["first.wav", "second.wav"],
+            "text": ["one", "one two three four"],
+            "gender": ["female", "male"],
+            "accent": [None, "south"],
+        },
+        index=[5, 5],
+    )
+    if parquet:
+        source = tmp_path / "metadata.parquet"
+        frame.to_parquet(source, engine="pyarrow")
+        frame = load_metadata_tsv(source)
+    assert frame.index.tolist() == [5, 5]
+    original = frame.copy()
+    result = audit_audio_directory(tmp_path, metadata=frame)
+    pd.testing.assert_frame_equal(frame, original)
+    assert [m.speaking_rate_wps for m in result.file_metrics] == [1.0, 2.0]
+    assert result.gender_duration_hours == {"female": 0.000278, "male": 0.000556}
+    assert result.accent_duration_hours == {"unspecified": 0.000278, "south": 0.000556}
+    assert result.missing_on_disk_clips == result.orphan_audio_files == 0
+
+
+def test_compat_nested_whitespace_and_nulls(tmp_path):
+    folder = tmp_path / " café"
+    folder.mkdir()
+    name = "lesson.wav" if os.name == "nt" else "lesson.wav "
+    sf.write(folder / name, np.zeros(8000), 8000, format="WAV")
+    frame = pd.DataFrame(
+        {
+            "file_name": [None, "  ", f"{folder.name}\\{name}", "missing.wav", "missing.wav"],
+            "text": [None, "ignored", "two words", None, None],
+        },
+        index=[9, 2, 8, 4, 4],
+    )
+    original = frame.copy()
+    result = audit_audio_directory(tmp_path, metadata=frame)
+    pd.testing.assert_frame_equal(frame, original)
+    assert result.missing_on_disk_clips == 1
+    assert result.orphan_audio_files == 0
+    assert result.file_metrics[0].speaking_rate_wps == 2
+
+
+@pytest.mark.parametrize("prefix", ["\n", "\ufeff\r\n\r\n", " \t\n\n"])
+def test_compat_leading_blank_csv(tmp_path, prefix):
+    source = tmp_path / "metadata.csv"
+    source.write_bytes(
+        (prefix + 'file_name,text,id,a,b,c\n ok.wav," first,\nsecond ",001,NA,NULL,NaN\n').encode()
+    )
+    result = load_metadata_tsv(source)
+    assert result.iloc[0].tolist() == [
+        " ok.wav", " first,\nsecond ", "001", "NA", "NULL", "NaN", " ok.wav", " first,\nsecond ",
+    ]
+
+
+@pytest.mark.parametrize("body", [
+    "file_name,text,text\na,b,c", "file_name,text\na", "file_name,text\n\n",
+    'file_name,text\na,"unfinished', "file_name,,text\na,b,c",
+])
+def test_compat_malformed_after_blanks(tmp_path, body):
+    source = tmp_path / "metadata.csv"
+    source.write_bytes(("\n\n" + body).encode())
+    with pytest.raises(ValueError, match="CSV"):
+        load_metadata_tsv(source)
+
+
 def test_adapter_preserves_existing_schema_and_does_not_mutate_input() -> None:
     legacy = pd.DataFrame(
         {
@@ -790,8 +1055,9 @@ def test_filter_trailing_space(tmp_path):
     df = pd.DataFrame({"path": ["ok.wav ", "ok.wav"]})
     result = auditor.filter_metadata(df, tmp_path, exclude_clipped=True)
     assert result.metadata["path"].tolist() == ["ok.wav"]
-    assert result.exclusion_counts == ({"invalid_path": 1} if os.name == "nt" else {"clipped": 1})
-
+    assert result.exclusion_counts == (
+        {"invalid_path": 1} if os.name == "nt" else {"clipped": 1}
+    )
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 @pytest.mark.parametrize(

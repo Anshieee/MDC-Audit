@@ -105,7 +105,7 @@ class AudioAuditResult:
     accent_duration_hours: dict[str, float] = field(default_factory=dict)
 
 
-def adapt_metadata(df: pd.DataFrame) -> pd.DataFrame:
+def adapt_metadata(df: pd.DataFrame, *, include_hugging_face: bool = True) -> pd.DataFrame:
     """Normalize supported MDC metadata schemas into the canonical column names.
 
     Existing canonical columns (``path`` and ``sentence``) always take precedence,
@@ -113,14 +113,21 @@ def adapt_metadata(df: pd.DataFrame) -> pd.DataFrame:
     returned with the same values. The Spontaneous Speech schema stores the clip
     filename in ``audio_file`` and the transcript in ``transcription``; those are
     copied to ``path`` and ``sentence`` while all original columns are preserved.
-    Missing or optional columns are left absent without raising an error.
+    For flat Hugging Face metadata, file_name and text fill only columns
+    still absent after those aliases. Existing nulls are never backfilled.
     """
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Metadata must be a pandas DataFrame")
     adapted = df.copy()
-    for source, target in SPONTANEOUS_SPEECH_FIELD_MAP.items():
+    aliases = SPONTANEOUS_SPEECH_FIELD_MAP
+    if include_hugging_face and detect_metadata_schema(df) == "hugging_face":
+        aliases = {
+            "audio_file" if "audio_file" in df else "file_name": "path",
+            "transcription" if "transcription" in df else "text": "sentence",
+        }
+    for source, target in aliases.items():
         if target not in adapted.columns and source in adapted.columns:
-            adapted[target] = adapted[source]
+            adapted[target] = _column_series(df, source)
     return adapted
 
 
@@ -131,15 +138,82 @@ def detect_metadata_schema(df: pd.DataFrame) -> str:
         return "common_voice"
     if {"audio_file", "transcription"}.issubset(columns):
         return "spontaneous_speech"
+    if "file_name" in columns and {"text", "transcription"} & columns:
+        # Only flat external references qualify. Never stringify embedded audio.
+        names = _column_series(df, "file_name")
+        if all(isinstance(name, str) for name in names.dropna()):
+            return "hugging_face"
     if {"audio_file", "transcription"} & columns:
         return "spontaneous_speech_partial"
     return "unknown"
 
 
+def _read_metadata_csv(path: Path) -> pd.DataFrame:
+    """Keep AudioFolder fields literal. Only zero-length fields denote missing values."""
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        # Skip only physical blank lines before the header, never quoted fields.
+        start = skipped = 0
+        while (line := stream.readline()) and line.isspace():
+            skipped += 1
+            start = stream.tell()
+        stream.seek(start)
+        reader = csv.reader(stream, strict=True)
+        try:
+            header = next(reader, [])
+            columns = set(header)
+            if "file_name" not in columns or not columns.intersection({"text", "transcription"}):
+                # Preserve the existing inference rules for other CSV schemas.
+                stream.seek(0)
+                return pd.read_csv(stream, low_memory=False)
+            if len(columns) != len(header) or any(not c.strip() or "\0" in c for c in header):
+                raise ValueError("Invalid or duplicate CSV column names")
+            rows = []
+            for row in reader:
+                if len(row) != len(header) or any("\0" in field for field in row):
+                    raise ValueError(f"Malformed CSV record ending at line {skipped + reader.line_num}")
+                rows.append([value if value else None for value in row])
+        except csv.Error as exc:
+            raise ValueError(f"Malformed CSV at line {skipped + reader.line_num}: {exc}") from exc
+    return pd.DataFrame(rows, columns=header, dtype=object)
+
+
+def _read_metadata_parquet(path: Path) -> pd.DataFrame:
+    """Read one local metadata file without converting nullable integer IDs to floats."""
+    if not path.is_file():
+        raise ValueError(f"Expected a local Parquet file: {path}")
+    try:
+        frame = pd.read_parquet(path, engine="pyarrow", dtype_backend="numpy_nullable")
+    except ImportError as exc:
+        raise ValueError("Parquet requires PyArrow. Run python -m pip install pyarrow") from exc
+    except (OSError, ValueError, TypeError, NotImplementedError) as exc:
+        raise ValueError(f"Cannot read Parquet metadata: {exc}") from exc
+
+    adapted = adapt_metadata(frame)
+    error = (
+        "Expected flat Parquet metadata with file_name and text or transcription, "
+        "or path and sentence. Embedded audio cannot replace external file references."
+    )
+    if not frame.columns.is_unique or not {"path", "sentence"}.issubset(adapted):
+        raise ValueError(error)
+    paths = adapted["path"].dropna()
+    if not all(isinstance(value, str) for value in paths):
+        raise ValueError(error)
+    if not all(isinstance(value, str) for value in adapted["sentence"].dropna()):
+        raise ValueError(error)
+    if "audio" in frame and frame["audio"].notna().any() and not any(p.strip() for p in paths):
+        raise ValueError(error)
+    return adapted
+
+
 def load_metadata_tsv(path: str | Path) -> pd.DataFrame:
-    """Load an MDC metadata TSV or CSV file and normalize its schema."""
+    """Load and normalize local TSV, CSV or flat Parquet speech metadata."""
     file_path = Path(path)
-    sep = "\t" if file_path.suffix.lower() == ".tsv" else ","
+    suffix = file_path.suffix.lower()
+    if suffix == ".parquet":
+        return _read_metadata_parquet(file_path)
+    if suffix == ".csv":
+        return adapt_metadata(_read_metadata_csv(file_path))
+    sep = "\t" if suffix == ".tsv" else ","
     return adapt_metadata(pd.read_csv(file_path, sep=sep, low_memory=False))
 
 
@@ -157,7 +231,7 @@ def _normalized_counts(df: pd.DataFrame, column: str, top_n: int = 15) -> dict[s
     series = _column_series(df, column)
     if series is None:
         return {}
-    series = series.fillna("unspecified").astype(str).str.strip()
+    series = series.astype("string").fillna("unspecified").str.strip()
     series = series.replace("", "unspecified")
     counts = series.value_counts().head(top_n)
     return {str(k): int(v) for k, v in counts.items()}
@@ -441,7 +515,8 @@ def filter_metadata(
     root = Path(audio_dir).resolve()
     if not root.is_dir():
         raise ValueError("Expected an existing audio directory")
-    working = adapt_metadata(metadata)
+    # Filtering and its exporters require the original MDC column names.
+    working = adapt_metadata(metadata, include_hugging_face=False)
     paths = _column_series(working, "path")
     if paths is None:
         raise ValueError("Metadata must contain a path or audio_file column")
@@ -499,7 +574,8 @@ def audit_audio_directory(
     """Scan audio files in a directory and aggregate quality metrics."""
     directory = Path(audio_dir)
     all_audio_files = sorted(
-        p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+        p for p in directory.rglob("*")
+        if p.is_file() and p.suffix.rstrip().lower() in SUPPORTED_AUDIO_EXTENSIONS
     )
     audio_files = all_audio_files[:max_files]
 
@@ -515,23 +591,26 @@ def audit_audio_directory(
     else:
         paths = sentences = genders = accents = None
 
+    metadata_paths: set[str] = set()
     if paths is not None:
-        for index, raw_path in paths.items():
-            if pd.isna(raw_path):
+        # Parquet index labels can repeat. Join aligned columns by row position.
+        for position, raw_path in enumerate(paths):
+            if pd.isna(raw_path) or not str(raw_path).strip():
                 continue
 
-            metadata_path = str(raw_path).replace("\\", "/").strip()
+            metadata_path = str(raw_path).replace("\\", "/")
+            metadata_paths.add(metadata_path)
             filename = Path(metadata_path).name
 
             if sentences is not None:
-                raw_sentence = sentences.loc[index]
+                raw_sentence = sentences.iloc[position]
                 if not pd.isna(raw_sentence):
                     sentence = str(raw_sentence)
                     sentence_by_path[metadata_path] = sentence
                     sentence_by_path[filename] = sentence
 
-            gender = genders.loc[index] if genders is not None else None
-            accent = accents.loc[index] if accents is not None else None
+            gender = genders.iloc[position] if genders is not None else None
+            accent = accents.iloc[position] if accents is not None else None
 
             gender = (
                 str(gender).strip()
@@ -546,18 +625,6 @@ def audit_audio_directory(
 
             demographics_by_path[metadata_path] = (gender, accent)
             demographics_by_path[filename] = (gender, accent)
-
-    metadata_paths: set[str] = set()
-
-    if paths is not None:
-        for raw_path in paths:
-            if pd.isna(raw_path):
-                continue
-
-            metadata_path = str(raw_path).replace("\\", "/").strip()
-
-            if metadata_path:
-                metadata_paths.add(metadata_path)
 
     audio_paths = {
         file_path.relative_to(directory).as_posix()
