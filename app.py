@@ -21,6 +21,7 @@ from mdc_audit.auditor import (
     generate_html_report,
     generate_json_report,
     generate_markdown_report,
+    generate_quarantine_csv,
     load_metadata_tsv,
 )
 from mdc_audit.sample_data import create_sample_dataset
@@ -524,6 +525,19 @@ with tab_report:
         file_name="mdc_audit_report.html",
         mime="text/html",
     )
+
+    if audio_result is not None:
+        quarantine_csv = generate_quarantine_csv(
+            audio_result,
+            silence_warn_ratio=silence_percent / 100.0,
+            snr_threshold_db=snr_threshold_db,
+        )
+        st.download_button(
+            label="⬇️ Download Quarantine CSV",
+            data=quarantine_csv,
+            file_name="mdc_audit_quarantine.csv",
+            mime="text/csv",
+        )
 
 # --- Side-by-Side Metadata Comparison (Issue #17) ---
 def _load_metadata_file(uploaded_file):
