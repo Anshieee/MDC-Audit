@@ -90,6 +90,46 @@ mdc-audit doctor
 
 `doctor` reports every import and returns a nonzero exit code if any dependency fails to load.
 
+### Audit Hugging Face speech metadata
+
+Use `run` with a local UTF-8 `metadata.csv` or a flat `.parquet` file.
+For example, save these rows in
+`metadata.csv` and place the recordings under `clips/`:
+
+```csv
+file_name,text,client_id
+intro.wav,Welcome to class,001
+unit 1/café lesson.wav,Read the next line,002
+```
+
+Run from the dataset directory after the editable installation above.
+Supply paths relative to `--audio-dir`, including any subfolders. Omit
+`--audio-dir` for a metadata-only audit. Use the command for your format.
+
+```bash
+python -m mdc_audit.cli run --metadata metadata.csv --audio-dir clips --output csv-report.json
+python -m mdc_audit.cli run --metadata metadata.parquet --audio-dir clips --output parquet-report.json
+```
+
+- `file_name` maps to `path`. Use `text` or `transcription` for `sentence`.
+  Existing columns take precedence in this order: `path`, `audio_file`, `file_name`
+  and `sentence`, `transcription`, `text`. Missing cells in a preferred column
+  stay missing. Extra columns are retained.
+- In these CSVs, empty fields are missing. Other values retain their spelling,
+  including `001`, `NA`, `NULL`, `NaN` and `1.2300`. Quote commas and multiline text.
+- Parquet uses nullable types to preserve missing values and integer IDs.
+  The quickstart installs `pyarrow>=17.0.0`. If the engine is missing, repeat
+  the dependency installation in the environment running the CLI.
+- Before the CSV header, empty or whitespace-only lines are ignored, including
+  after a UTF-8 BOM. Quoted fields and delimiters count as content. Blank records
+  after the header are invalid. Blank lines inside quoted text are preserved.
+- Match filenames exactly, including spaces supported by your filesystem.
+  Empty or whitespace-only paths are ignored during audio matching.
+
+Supply external audio files. The CLI does not download datasets or extract
+embedded audio from bytes or nested structures. This adapter does not extend
+`filter` inputs, batch discovery or Streamlit upload formats.
+
 ### Filter a training subset
 
 Use `mdc-audit filter` to write a new TSV containing only rows that pass all enabled
