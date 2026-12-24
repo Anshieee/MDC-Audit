@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import atexit
+import io
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -31,6 +34,7 @@ from mdc_audit.spectrum import (
     inspect_audio_clip,
     list_audio_clips,
 )
+from mdc_audit.zip_bundle import safe_extract_zip_bundle
 
 st.set_page_config(
     page_title="MDC Dataset Quality & Bias Auditor",
@@ -47,7 +51,12 @@ with st.sidebar:
     st.header("Dataset Input")
     mode = st.radio(
         "Choose input source:",
-        ["Load Built-in Sample Dataset", "Upload Metadata TSV/CSV", "Local Folder Path"],
+        [
+            "Load Built-in Sample Dataset",
+            "Upload Metadata TSV/CSV",
+            "Upload ZIP Dataset",
+            "Local Folder Path",
+        ],
     )
     dataset_name = st.text_input("Dataset Name", value="Mozilla Data Collective Sample")
     license_name = st.text_input("Dataset License", value="CC0-1.0 / Verify on MDC")
@@ -93,6 +102,48 @@ elif mode == "Upload Metadata TSV/CSV":
             audio_dir_path = candidate
         else:
             st.sidebar.warning("Audio folder path not found.")
+
+elif mode == "Upload ZIP Dataset":
+    uploaded_zip = st.sidebar.file_uploader(
+        "Upload dataset `.zip` (`validated.tsv` + audio clips)",
+        type=["zip"],
+    )
+    if uploaded_zip is not None:
+        zip_bytes = uploaded_zip.getvalue()
+        zip_signature = (uploaded_zip.name, len(zip_bytes), hash(zip_bytes))
+        cached = st.session_state.get("mdc_zip_bundle")
+        if not cached or cached.get("sig") != zip_signature or not Path(cached["root"]).is_dir():
+            if cached and cached.get("root"):
+                shutil.rmtree(cached["root"], ignore_errors=True)
+            extract_dir = Path(tempfile.mkdtemp(prefix="mdc_zip_"))
+            atexit.register(shutil.rmtree, extract_dir, True)
+            try:
+                bundle = safe_extract_zip_bundle(io.BytesIO(zip_bytes), extract_dir)
+            except ValueError as exc:
+                shutil.rmtree(extract_dir, ignore_errors=True)
+                st.session_state.pop("mdc_zip_bundle", None)
+                st.sidebar.error(f"Invalid ZIP bundle: {exc}")
+                bundle = None
+            if bundle is not None:
+                st.session_state["mdc_zip_bundle"] = {
+                    "sig": zip_signature,
+                    "root": str(bundle.root_dir),
+                    "metadata": str(bundle.metadata_path) if bundle.metadata_path else None,
+                    "audio": str(bundle.audio_dir) if bundle.audio_dir else None,
+                    "files": bundle.extracted_files,
+                }
+        cached = st.session_state.get("mdc_zip_bundle")
+        if cached and cached.get("sig") == zip_signature:
+            meta_str = cached.get("metadata")
+            if meta_str:
+                meta_file = Path(meta_str)
+                if meta_file.suffix.lower() == ".csv":
+                    meta_df = adapt_metadata(pd.read_csv(meta_file, low_memory=False))
+                else:
+                    meta_df = load_metadata_tsv(meta_file)
+            if cached.get("audio"):
+                audio_dir_path = Path(cached["audio"])
+            st.sidebar.success(f"Extracted {cached['files']} file(s) from ZIP archive.")
 
 else:
     tsv_input = st.sidebar.text_input("Path to metadata TSV/CSV", value="")
