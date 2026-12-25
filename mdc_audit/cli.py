@@ -87,6 +87,13 @@ def run(
         Path | None,
         typer.Option("--output", "-o", help="Optional path to save the report."),
     ] = None,
+    quarantine_out: Annotated[
+        Path | None,
+        typer.Option(
+            "--quarantine-out",
+            help="Optional CSV path to write flagged audio clips and failure reasons.",
+        ),
+    ] = None,
     snr_threshold_db: Annotated[
         float,
         typer.Option("--snr-threshold-db", help="Flag clips with estimated SNR below this dB value."),
@@ -118,6 +125,10 @@ def run(
     if metadata is None and audio_dir is None:
         typer.echo("Provide --metadata and/or --audio-dir (or run `mdc-audit demo`).", err=True)
         raise typer.Exit(code=1)
+    if quarantine_out is not None and audio_dir is None:
+        raise typer.BadParameter(
+            "--quarantine-out requires --audio-dir.", param_hint="--quarantine-out"
+        )
 
     from mdc_audit.auditor import (
         audit_audio_directory,
@@ -180,6 +191,18 @@ def run(
         output.write_text(report, encoding="utf-8", newline="" if report_format == "csv" else None)
         if not quiet:
             typer.echo(f"Report written to {output}")
+
+    if quarantine_out is not None:
+        from mdc_audit.auditor import generate_quarantine_csv
+
+        quarantine_out.parent.mkdir(parents=True, exist_ok=True)
+        quarantine_csv = generate_quarantine_csv(
+            audio_result,
+            snr_threshold_db=snr_threshold_db,
+        )
+        quarantine_out.write_text(quarantine_csv, encoding="utf-8", newline="")
+        if not quiet:
+            typer.echo(f"Quarantine list written to {quarantine_out}")
     elif not quiet:
         typer.echo(report)
 
@@ -416,6 +439,13 @@ def batch(
     output: Annotated[
         Path | None,
         typer.Option("--output", "-o", help="Optional path to save the report."),
+    ] = None,
+    quarantine_out: Annotated[
+        Path | None,
+        typer.Option(
+            "--quarantine-out",
+            help="Optional CSV path to write flagged audio clips and failure reasons.",
+        ),
     ] = None,
     snr_threshold_db: Annotated[
         float,

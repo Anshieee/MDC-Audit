@@ -103,6 +103,7 @@ class AudioAuditResult:
     orphan_audio_files: int = 0
     gender_duration_hours: dict[str, float] = field(default_factory=dict)
     accent_duration_hours: dict[str, float] = field(default_factory=dict)
+    unreadable_files: list[str] = field(default_factory=list)
 
 
 def adapt_metadata(df: pd.DataFrame, *, include_hugging_face: bool = True) -> pd.DataFrame:
@@ -643,6 +644,7 @@ def audit_audio_directory(
     metrics: list[AudioFileMetrics] = []
     sample_rates: dict[int, int] = {}
     warnings: list[str] = []
+    unreadable_files: list[str] = []
     gender_duration_sec: dict[str, float] = {}
     accent_duration_sec: dict[str, float] = {}
     if missing_on_disk_clips > 0:
@@ -669,6 +671,7 @@ def audit_audio_directory(
             )
         except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive for corrupt files
             warnings.append(f"Failed to read {file_path.name}: {exc}")
+            unreadable_files.append(file_path.name)
             continue
 
         metrics.append(item)
@@ -754,7 +757,75 @@ def audit_audio_directory(
 	orphan_audio_files=orphan_audio_files,
 	gender_duration_hours=gender_duration_hours,
 	accent_duration_hours=accent_duration_hours,
+	unreadable_files=unreadable_files,
     )
+
+
+def collect_quarantine_clips(
+    audio: AudioAuditResult | None,
+    *,
+    silence_warn_ratio: float = 0.50,
+    snr_threshold_db: float | None = 20.0,
+) -> list[dict[str, Any]]:
+    """Collect flagged audio filenames paired with deterministic failure reasons."""
+    if audio is None:
+        return []
+    if not 0.0 <= silence_warn_ratio <= 1.0:
+        raise ValueError("silence_warn_ratio must be between 0 and 1")
+
+    entries_by_name: dict[str, list[str]] = {}
+
+    def record(filename: str, reason: str) -> None:
+        reasons = entries_by_name.setdefault(filename, [])
+        if reason not in reasons:
+            reasons.append(reason)
+
+    for metric in audio.file_metrics:
+        if metric.is_clipped:
+            record(metric.filename, "clipped")
+        if metric.silence_ratio >= silence_warn_ratio:
+            record(metric.filename, "high_silence")
+        if (
+            snr_threshold_db is not None
+            and metric.snr_db is not None
+            and metric.snr_db < snr_threshold_db
+        ) or metric.snr_flag == "noisy":
+            record(metric.filename, "low_snr")
+
+    for filename in audio.unreadable_files:
+        record(filename, "unreadable")
+
+    for warning in audio.warnings:
+        prefix = "Failed to read "
+        if warning.startswith(prefix) and ": " in warning:
+            failed_name = warning[len(prefix) :].split(": ", 1)[0].strip()
+            if failed_name:
+                record(failed_name, "unreadable")
+
+    return [
+        {"filename": filename, "reasons": reasons}
+        for filename, reasons in entries_by_name.items()
+    ]
+
+
+def generate_quarantine_csv(
+    audio: AudioAuditResult | None,
+    *,
+    silence_warn_ratio: float = 0.50,
+    snr_threshold_db: float | None = 20.0,
+) -> str:
+    """Render flagged audio filenames and failure reasons as CSV."""
+    flagged = collect_quarantine_clips(
+        audio,
+        silence_warn_ratio=silence_warn_ratio,
+        snr_threshold_db=snr_threshold_db,
+    )
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(("filename", "reasons"))
+    for entry in flagged:
+        writer.writerow((entry["filename"], ";".join(entry["reasons"])))
+    return output.getvalue()
 
 
 def generate_markdown_report(
