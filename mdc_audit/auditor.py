@@ -10,7 +10,7 @@ import math
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from numbers import Real
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
@@ -582,7 +582,9 @@ def audit_audio_directory(
 
     sentence_by_path: dict[str, str] = {}
     demographics_by_path: dict[str, tuple[str, str]] = {}
+
     adapted = adapt_metadata(metadata) if metadata is not None else None
+
     if adapted is not None:
         paths = _column_series(adapted, "path")
         sentences = _column_series(adapted, "sentence")
@@ -592,55 +594,98 @@ def audit_audio_directory(
     else:
         paths = sentences = genders = accents = None
 
-    metadata_paths: set[str] = set()
+    # Build a normalized index of all audio files.
+    audio_paths = {
+        file_path.relative_to(directory).as_posix()
+        for file_path in all_audio_files
+    }
+
+    # Index audio files by filename for safe fallback matching.
+    audio_paths_by_name: dict[str, list[str]] = {}
+
+    for relative_path in sorted(audio_paths):
+        filename = PurePosixPath(relative_path).name
+        audio_paths_by_name.setdefault(filename, []).append(relative_path)
+
+    matched_audio_paths: set[str] = set()
+    missing_paths: set[str] = set()
+    ambiguous_metadata_paths: set[str] = set()
+    ambiguous_audio_paths: set[str] = set()
+
     if paths is not None:
-        # Parquet index labels can repeat. Join aligned columns by row position.
+        # Process metadata rows by position because DataFrame indexes
+        # are not necessarily unique.
         for position, raw_path in enumerate(paths):
             if pd.isna(raw_path) or not str(raw_path).strip():
                 continue
 
-            metadata_path = str(raw_path).replace("\\", "/")
-            metadata_paths.add(metadata_path)
-            filename = Path(metadata_path).name
+            # Normalize separators and redundant path components.
+            metadata_path = PurePosixPath(
+                str(raw_path).replace("\\", "/")
+            ).as_posix()
 
+            # Prefer an exact normalized relative-path match.
+            if metadata_path in audio_paths:
+                matched_path = metadata_path
+
+            else:
+                # Fall back to filename only when the match is unique.
+                filename = PurePosixPath(metadata_path).name
+                candidates = audio_paths_by_name.get(filename, [])
+
+                if len(candidates) == 1:
+                    matched_path = candidates[0]
+
+                elif len(candidates) > 1:
+                    # We cannot determine which recording was intended.
+                    ambiguous_metadata_paths.add(metadata_path)
+                    ambiguous_audio_paths.update(candidates)
+                    continue
+
+                else:
+                    missing_paths.add(metadata_path)
+                    continue
+
+            matched_audio_paths.add(matched_path)
+
+            # Associate metadata with the actual matched audio path.
             if sentences is not None:
                 raw_sentence = sentences.iloc[position]
+
                 if not pd.isna(raw_sentence):
-                    sentence = str(raw_sentence)
-                    sentence_by_path[metadata_path] = sentence
-                    sentence_by_path[filename] = sentence
+                    sentence_by_path[matched_path] = str(raw_sentence)
 
             gender = genders.iloc[position] if genders is not None else None
             accent = accents.iloc[position] if accents is not None else None
 
             gender = (
                 str(gender).strip()
-                if gender is not None and not pd.isna(gender) and str(gender).strip()
+                if gender is not None
+                and not pd.isna(gender)
+                and str(gender).strip()
                 else "unspecified"
             )
+
             accent = (
                 str(accent).strip()
-                if accent is not None and not pd.isna(accent) and str(accent).strip()
+                if accent is not None
+                and not pd.isna(accent)
+                and str(accent).strip()
                 else "unspecified"
             )
 
-            demographics_by_path[metadata_path] = (gender, accent)
-            demographics_by_path[filename] = (gender, accent)
+            demographics_by_path[matched_path] = (gender, accent)
 
-    audio_paths = {
-        file_path.relative_to(directory).as_posix()
-        for file_path in all_audio_files
-    }
-
-    missing_paths = set()
-    orphan_paths = set()
-
-    if paths is not None:
-        missing_paths = metadata_paths - audio_paths
-        orphan_paths = audio_paths - metadata_paths
+    # Ambiguous recordings must not be classified as definite orphans.
+    orphan_paths = (
+        audio_paths - matched_audio_paths - ambiguous_audio_paths
+        if paths is not None
+        else set()
+    )
 
     missing_on_disk_clips = len(missing_paths)
     orphan_audio_files = len(orphan_paths)
+
     metrics: list[AudioFileMetrics] = []
     sample_rates: dict[int, int] = {}
     warnings: list[str] = []
@@ -656,11 +701,16 @@ def audit_audio_directory(
         warnings.append(
             f"{orphan_audio_files} audio file(s) are not referenced in metadata."
         )
+    if ambiguous_metadata_paths:
+        warnings.append(
+            f"{len(ambiguous_metadata_paths)} metadata path(s) "
+            "match multiple audio files. These matches were left unresolved."
+        )
 
     for file_path in audio_files:
         try:
             relative_path = file_path.relative_to(directory).as_posix()
-            sentence = sentence_by_path.get(relative_path, sentence_by_path.get(file_path.name))
+            sentence = sentence_by_path.get(relative_path)
             item = audit_audio_file(
                 file_path,
                 sentence=sentence,
@@ -677,9 +727,7 @@ def audit_audio_directory(
         metrics.append(item)
         sample_rates[item.sample_rate] = sample_rates.get(item.sample_rate, 0) + 1
 
-        demographics = demographics_by_path.get(
-            relative_path, demographics_by_path.get(file_path.name)
-        )
+        demographics = demographics_by_path.get(relative_path)
 
         if demographics is not None:
             gender, accent = demographics

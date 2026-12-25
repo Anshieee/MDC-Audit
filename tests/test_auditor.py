@@ -262,6 +262,74 @@ def test_audio_directory_cross_references_metadata_and_files(
     assert "Missing-on-Disk Clips" in html_report
     assert "Orphan Audio Files" in html_report
 
+
+def test_audio_directory_matches_equivalent_metadata_paths(
+    tmp_path: Path,
+) -> None:
+    path_cases = [
+        ("clips", "a.wav"),       # A: clips directory, filename
+        (".", "a.wav"),           # B: dataset root, filename
+        ("clips", "clips/a.wav"), # C: clips directory, prefixed path
+        ("clips", "./a.wav"),     # D: clips directory, redundant prefix
+    ]
+
+    for index, (audio_subdir, metadata_path) in enumerate(path_cases):
+        dataset_dir = tmp_path / f"case-{index}"
+        clips_dir = dataset_dir / "clips"
+        clips_dir.mkdir(parents=True)
+
+        sf.write(
+            clips_dir / "a.wav",
+            np.zeros(8000, dtype=np.float32),
+            8000,
+        )
+
+        audio_dir = dataset_dir if audio_subdir == "." else clips_dir
+        metadata = pd.DataFrame(
+            {
+                "path": [metadata_path],
+                "sentence": ["Hello world"],
+            }
+        )
+
+        result = audit_audio_directory(audio_dir, metadata=metadata)
+
+        assert result.missing_on_disk_clips == 0, metadata_path
+        assert result.orphan_audio_files == 0, metadata_path
+
+
+def test_audio_directory_reports_ambiguous_filename_matches(
+    tmp_path: Path,
+) -> None:
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+
+    for directory in (first_dir, second_dir):
+        sf.write(
+            directory / "a.wav",
+            np.zeros(8000, dtype=np.float32),
+            8000,
+        )
+
+    metadata = pd.DataFrame(
+        {
+            "path": ["a.wav"],
+            "sentence": ["Hello world"],
+        }
+    )
+
+    result = audit_audio_directory(tmp_path, metadata=metadata)
+
+    assert result.missing_on_disk_clips == 0
+    assert result.orphan_audio_files == 0
+    assert any(
+        "multiple audio files" in warning
+        for warning in result.warnings
+    )
+
+
 def test_html_report_contains_sections_and_metrics(tmp_path: Path) -> None:
     _, clips_dir = create_sample_dataset(tmp_path, num_clips=6)
     meta = audit_metadata(
