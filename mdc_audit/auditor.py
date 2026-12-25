@@ -84,6 +84,9 @@ class AudioFileMetrics:
     sentence_word_count: int | None = None
     speaking_rate_wps: float | None = None
     speaking_rate_flag: str | None = None
+    leading_silence_sec: float = 0.0
+    trailing_silence_sec: float = 0.0
+    edge_silence_flag: bool = False
 
 
 @dataclass
@@ -373,8 +376,15 @@ def audit_audio_file(
     snr_threshold_db: float = 20.0,
     *,
     reject_nonfinite: bool = False,
+    edge_silence_threshold_sec: float = 1.5,
 ) -> AudioFileMetrics:
-    """Compute deterministic audio quality metrics for a single audio file."""
+    """Compute deterministic audio quality metrics for a single audio file.
+
+    ``edge_silence_threshold_sec`` sets the duration (in seconds) above which
+    leading or trailing silence sets ``edge_silence_flag`` via a strict ``>``
+    comparison. Entirely silent non-empty clips report their full duration at
+    both edges.
+    """
     path = Path(file_path)
     data, sample_rate = sf.read(path, always_2d=True)
     if reject_nonfinite and not np.isfinite(data).all():
@@ -401,8 +411,29 @@ def audit_audio_file(
     is_clipped = peak_amplitude >= clip_threshold
     snr_db = _estimate_snr_db(mono, int(sample_rate))
     snr_flag = "noisy" if snr_db is not None and snr_db < snr_threshold_db else None
+    silent_mask = np.abs(mono) < silence_threshold
     silence_ratio = (
-        round(float(np.mean(np.abs(mono) < silence_threshold)), 3) if len(mono) > 0 else 1.0
+        round(float(np.mean(silent_mask)), 3) if len(mono) > 0 else 1.0
+    )
+
+    num_frames = len(mono)
+    if num_frames == 0 or sample_rate <= 0:
+        leading_silence_sec = 0.0
+        trailing_silence_sec = 0.0
+    elif np.all(silent_mask):
+        # Empty arrays are excluded above so np.all never runs on an empty mask.
+        full_duration = float(num_frames / sample_rate)
+        leading_silence_sec = full_duration
+        trailing_silence_sec = full_duration
+    else:
+        leading_samples = int(np.argmin(silent_mask))
+        trailing_samples = int(np.argmin(silent_mask[::-1]))
+        leading_silence_sec = float(leading_samples / sample_rate)
+        trailing_silence_sec = float(trailing_samples / sample_rate)
+
+    edge_silence_flag = bool(
+        leading_silence_sec > edge_silence_threshold_sec
+        or trailing_silence_sec > edge_silence_threshold_sec
     )
 
     sentence_word_count = len(sentence.split()) if sentence and sentence.strip() else None
@@ -434,6 +465,9 @@ def audit_audio_file(
         sentence_word_count=sentence_word_count,
         speaking_rate_wps=speaking_rate_wps,
         speaking_rate_flag=speaking_rate_flag,
+        leading_silence_sec=leading_silence_sec,
+        trailing_silence_sec=trailing_silence_sec,
+        edge_silence_flag=edge_silence_flag,
     )
 
 
@@ -571,6 +605,8 @@ def audit_audio_directory(
     fast_speaking_rate_wps: float = 4.0,
     snr_threshold_db: float = 20.0,
     clip_threshold: float = 0.99,
+    *,
+    edge_silence_threshold_sec: float = 1.5,
 ) -> AudioAuditResult:
     """Scan audio files in a directory and aggregate quality metrics."""
     directory = Path(audio_dir)
@@ -718,6 +754,7 @@ def audit_audio_directory(
                 fast_speaking_rate_wps=fast_speaking_rate_wps,
                 snr_threshold_db=snr_threshold_db,
                 clip_threshold=clip_threshold,
+                edge_silence_threshold_sec=edge_silence_threshold_sec,
             )
         except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive for corrupt files
             warnings.append(f"Failed to read {file_path.name}: {exc}")

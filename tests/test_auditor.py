@@ -1186,3 +1186,307 @@ def test_filter_nonfinite_guard_is_opt_in_for_existing_audits(tmp_path):
     assert np.isnan(audit_audio_file(path).peak_amplitude)
     with pytest.raises(ValueError, match="Non-finite"):
         audit_audio_file(path, reject_nonfinite=True)
+
+
+def _write_float_wav(path: Path, samples: np.ndarray, sample_rate: int) -> Path:
+    sf.write(path, np.asarray(samples, dtype=np.float32), sample_rate, subtype="FLOAT")
+    return path
+
+
+@pytest.mark.parametrize(
+    (
+        "segments",
+        "expected_leading",
+        "expected_trailing",
+        "expected_flag",
+        "expected_silence_ratio",
+    ),
+    [
+        ([(2.0, 0.0), (0.5, 0.5)], 2.0, 0.0, True, 0.8),
+        ([(0.5, 0.5), (2.0, 0.0)], 0.0, 2.0, True, 0.8),
+        ([(0.25, 0.0), (0.5, 0.5), (2.0, 0.0)], 0.25, 2.0, True, 0.818),
+        ([(1.0, 0.5)], 0.0, 0.0, False, 0.0),
+        ([(0.25, 0.5), (2.0, 0.0), (0.25, 0.5)], 0.0, 0.0, False, 0.8),
+        ([(1.0, 0.0), (0.5, 0.5), (1.0, 0.0)], 1.0, 1.0, False, 0.8),
+        ([(2.0, 0.0), (0.5, 0.5), (1.75, 0.0)], 2.0, 1.75, True, 0.882),
+    ],
+    ids=[
+        "leading_only",
+        "trailing_only",
+        "asymmetric_both",
+        "no_silence",
+        "internal_silence_only",
+        "combined_over_threshold_individual_under",
+        "both_edges_exceed",
+    ],
+)
+def test_edge_silence_core_measurements(
+    tmp_path: Path,
+    segments: list[tuple[float, float]],
+    expected_leading: float,
+    expected_trailing: float,
+    expected_flag: bool,
+    expected_silence_ratio: float,
+) -> None:
+    sample_rate = 8000
+    waveform = np.concatenate(
+        [np.full(round(dur * sample_rate), amp, dtype=np.float32) for dur, amp in segments]
+    )
+    path = _write_float_wav(tmp_path / "clip.wav", waveform, sample_rate)
+
+    metrics = audit_audio_file(path)
+
+    assert metrics.leading_silence_sec == pytest.approx(expected_leading, rel=0, abs=1e-9)
+    assert metrics.trailing_silence_sec == pytest.approx(expected_trailing, rel=0, abs=1e-9)
+    assert metrics.edge_silence_flag is expected_flag
+    assert metrics.silence_ratio == expected_silence_ratio
+
+
+@pytest.mark.parametrize("edge_position", ["leading", "trailing"])
+@pytest.mark.parametrize(
+    ("silent_samples", "expected_flag"),
+    [
+        (23999, False),
+        (24000, False),
+        (24001, True),
+    ],
+    ids=["one_sample_below", "exact_threshold", "one_sample_above"],
+)
+def test_edge_silence_threshold_boundary_precision(
+    tmp_path: Path,
+    edge_position: str,
+    silent_samples: int,
+    expected_flag: bool,
+) -> None:
+    sample_rate = 16000
+    silence = np.zeros(silent_samples, dtype=np.float32)
+    active = np.full(1600, 0.5, dtype=np.float32)
+    waveform = (
+        np.concatenate([silence, active])
+        if edge_position == "leading"
+        else np.concatenate([active, silence])
+    )
+    path = _write_float_wav(tmp_path / f"{edge_position}_{silent_samples}.wav", waveform, sample_rate)
+
+    metrics = audit_audio_file(path)
+    expected_sec = silent_samples / sample_rate
+
+    if edge_position == "leading":
+        assert metrics.leading_silence_sec == pytest.approx(expected_sec, rel=0, abs=1e-9)
+        assert metrics.trailing_silence_sec == 0.0
+    else:
+        assert metrics.leading_silence_sec == 0.0
+        assert metrics.trailing_silence_sec == pytest.approx(expected_sec, rel=0, abs=1e-9)
+    assert metrics.edge_silence_flag is expected_flag
+
+
+@pytest.mark.parametrize(
+    ("sample_count", "amplitude", "expected_leading", "expected_trailing", "expected_flag"),
+    [
+        (16000, 0.0, 2.0, 2.0, True),
+        (8000, 0.0, 1.0, 1.0, False),
+        (1, 0.0, 1 / 8000, 1 / 8000, False),
+        (1, 0.5, 0.0, 0.0, False),
+        (0, 0.0, 0.0, 0.0, False),
+    ],
+    ids=[
+        "fully_silent_2s",
+        "fully_silent_1s",
+        "single_silent_sample",
+        "single_active_sample",
+        "empty_recording",
+    ],
+)
+def test_edge_silence_fully_silent_and_short_recordings(
+    tmp_path: Path,
+    sample_count: int,
+    amplitude: float,
+    expected_leading: float,
+    expected_trailing: float,
+    expected_flag: bool,
+) -> None:
+    sample_rate = 8000
+    waveform = np.full(sample_count, amplitude, dtype=np.float32)
+    path = _write_float_wav(tmp_path / "short.wav", waveform, sample_rate)
+
+    metrics = audit_audio_file(path)
+
+    assert metrics.leading_silence_sec == pytest.approx(expected_leading, rel=0, abs=1e-9)
+    assert metrics.trailing_silence_sec == pytest.approx(expected_trailing, rel=0, abs=1e-9)
+    assert metrics.edge_silence_flag is expected_flag
+
+
+@pytest.mark.parametrize(
+    ("edge_position", "silence_sec", "threshold_sec", "expected_flag"),
+    [
+        ("leading", 0.75, None, False),
+        ("leading", 0.75, 0.5, True),
+        ("leading", 0.75, 0.75, False),
+        ("leading", 0.75, 1.0, False),
+        ("leading", 2.0, None, True),
+        ("leading", 2.0, 2.5, False),
+        ("trailing", 0.75, None, False),
+        ("trailing", 0.75, 0.5, True),
+    ],
+    ids=[
+        "leading_0.75s_default",
+        "leading_0.75s_thresh_0.5",
+        "leading_0.75s_thresh_0.75",
+        "leading_0.75s_thresh_1.0",
+        "leading_2.0s_default",
+        "leading_2.0s_thresh_2.5_suppressed",
+        "trailing_0.75s_default",
+        "trailing_0.75s_thresh_0.5",
+    ],
+)
+def test_edge_silence_custom_duration_threshold(
+    tmp_path: Path,
+    edge_position: str,
+    silence_sec: float,
+    threshold_sec: float | None,
+    expected_flag: bool,
+) -> None:
+    sample_rate = 8000
+    silence = np.zeros(round(silence_sec * sample_rate), dtype=np.float32)
+    active = np.full(int(0.25 * sample_rate), 0.5, dtype=np.float32)
+    waveform = (
+        np.concatenate([silence, active])
+        if edge_position == "leading"
+        else np.concatenate([active, silence])
+    )
+    path = _write_float_wav(tmp_path / "custom_thresh.wav", waveform, sample_rate)
+
+    metrics = (
+        audit_audio_file(path)
+        if threshold_sec is None
+        else audit_audio_file(path, edge_silence_threshold_sec=threshold_sec)
+    )
+
+    if edge_position == "leading":
+        assert metrics.leading_silence_sec == pytest.approx(silence_sec, rel=0, abs=1e-9)
+        assert metrics.trailing_silence_sec == 0.0
+    else:
+        assert metrics.leading_silence_sec == 0.0
+        assert metrics.trailing_silence_sec == pytest.approx(silence_sec, rel=0, abs=1e-9)
+    assert metrics.edge_silence_flag is expected_flag
+
+
+def test_edge_silence_custom_amplitude_threshold(tmp_path: Path) -> None:
+    sample_rate = 8000
+    active = np.full(int(0.5 * sample_rate), 0.5, dtype=np.float32)
+
+    low_pad = np.concatenate([np.full(2 * sample_rate, 0.02, dtype=np.float32), active])
+    low_pad_path = _write_float_wav(tmp_path / "low_pad.wav", low_pad, sample_rate)
+
+    default_metrics = audit_audio_file(low_pad_path)
+    assert default_metrics.leading_silence_sec == 0.0
+    assert default_metrics.trailing_silence_sec == 0.0
+    assert default_metrics.edge_silence_flag is False
+    assert default_metrics.silence_ratio == 0.0
+
+    custom_metrics = audit_audio_file(low_pad_path, silence_threshold=0.05)
+    assert custom_metrics.leading_silence_sec == pytest.approx(2.0, rel=0, abs=1e-9)
+    assert custom_metrics.trailing_silence_sec == 0.0
+    assert custom_metrics.edge_silence_flag is True
+    assert custom_metrics.silence_ratio == 0.8
+
+    boundary_pad = np.concatenate([np.full(2 * sample_rate, 0.125, dtype=np.float32), active])
+    boundary_path = _write_float_wav(tmp_path / "boundary_amp.wav", boundary_pad, sample_rate)
+
+    boundary_metrics = audit_audio_file(boundary_path, silence_threshold=0.125)
+    assert boundary_metrics.leading_silence_sec == 0.0
+    assert boundary_metrics.trailing_silence_sec == 0.0
+    assert boundary_metrics.edge_silence_flag is False
+
+
+def test_edge_silence_stereo_downmix_and_sample_rate(tmp_path: Path) -> None:
+    sample_rate = 22050
+    lead_frames = 2 * sample_rate
+    active_frames = sample_rate // 2
+    trail_frames = sample_rate // 2
+
+    lead = np.column_stack(
+        [np.full(lead_frames, 0.5, dtype=np.float32), np.full(lead_frames, -0.5, dtype=np.float32)]
+    )
+    active = np.full((active_frames, 2), 0.5, dtype=np.float32)
+    trail = np.column_stack(
+        [np.full(trail_frames, 0.5, dtype=np.float32), np.full(trail_frames, -0.5, dtype=np.float32)]
+    )
+    stereo = np.vstack([lead, active, trail])
+    path = _write_float_wav(tmp_path / "stereo.wav", stereo, sample_rate)
+
+    metrics = audit_audio_file(path)
+
+    assert metrics.channels == 2
+    assert metrics.sample_rate == sample_rate
+    assert metrics.leading_silence_sec == pytest.approx(2.0, rel=0, abs=1e-9)
+    assert metrics.trailing_silence_sec == pytest.approx(0.5, rel=0, abs=1e-9)
+    assert metrics.edge_silence_flag is True
+
+
+def test_edge_silence_directory_propagation_and_json_serialization(tmp_path: Path) -> None:
+    sample_rate = 8000
+    padded = np.concatenate(
+        [
+            np.zeros(int(0.75 * sample_rate), dtype=np.float32),
+            np.full(int(0.25 * sample_rate), 0.5, dtype=np.float32),
+        ]
+    )
+    clean = np.full(sample_rate, 0.5, dtype=np.float32)
+    _write_float_wav(tmp_path / "padded.wav", padded, sample_rate)
+    _write_float_wav(tmp_path / "clean.wav", clean, sample_rate)
+
+    default_result = audit_audio_directory(tmp_path)
+    custom_result = audit_audio_directory(tmp_path, edge_silence_threshold_sec=0.5)
+
+    assert default_result.files_scanned == 2
+    assert custom_result.files_scanned == 2
+
+    default_by_name = {m.filename: m for m in default_result.file_metrics}
+    custom_by_name = {m.filename: m for m in custom_result.file_metrics}
+
+    assert default_by_name["padded.wav"].edge_silence_flag is False
+    assert default_by_name["clean.wav"].edge_silence_flag is False
+    assert custom_by_name["padded.wav"].edge_silence_flag is True
+    assert custom_by_name["clean.wav"].edge_silence_flag is False
+
+    assert default_by_name["padded.wav"].leading_silence_sec == pytest.approx(0.75, rel=0, abs=1e-9)
+    assert custom_by_name["padded.wav"].leading_silence_sec == pytest.approx(0.75, rel=0, abs=1e-9)
+    assert default_by_name["padded.wav"].trailing_silence_sec == 0.0
+    assert custom_by_name["padded.wav"].trailing_silence_sec == 0.0
+
+    report = json.loads(generate_json_report("Edge Silence Audit", audio=custom_result))
+    json_by_name = {m["filename"]: m for m in report["audio"]["file_metrics"]}
+    assert json_by_name["padded.wav"]["leading_silence_sec"] == pytest.approx(0.75, rel=0, abs=1e-9)
+    assert json_by_name["padded.wav"]["trailing_silence_sec"] == 0.0
+    assert json_by_name["padded.wav"]["edge_silence_flag"] is True
+    assert json_by_name["padded.wav"]["silence_ratio"] == 0.75
+
+
+def test_edge_silence_audio_file_metrics_constructor_defaults() -> None:
+    metrics = auditor.AudioFileMetrics(
+        "clip.wav",
+        2.0,
+        16000,
+        1,
+        -12.0,
+        0.5,
+        False,
+        0.1,
+        0.002,
+        0.05,
+        25.5,
+        "noisy",
+        4,
+        2.0,
+        "slow",
+    )
+
+    assert metrics.snr_db == 25.5
+    assert metrics.snr_flag == "noisy"
+    assert metrics.sentence_word_count == 4
+    assert metrics.speaking_rate_wps == 2.0
+    assert metrics.speaking_rate_flag == "slow"
+    assert metrics.leading_silence_sec == 0.0
+    assert metrics.trailing_silence_sec == 0.0
+    assert metrics.edge_silence_flag is False
